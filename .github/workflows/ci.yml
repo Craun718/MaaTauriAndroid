@@ -201,6 +201,8 @@ jobs:
       # scripts/build_agent_bundle.py (AGPL-3.0, from MaaFwApp);
       # The core repository and tag default to the pins in scripts/env.sh.
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
+      # Gradle also configures the project when Tauri omits its ABI flags.
+      ORG_GRADLE_PROJECT_abiList: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
       RESOURCE_REPO: MAA1999/M9A
@@ -373,6 +375,7 @@ jobs:
       contents: read
     env:
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
+      ORG_GRADLE_PROJECT_abiList: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
       RESOURCE_REPO: duorua/narutomobile
@@ -518,6 +521,7 @@ jobs:
       contents: read
     env:
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
+      ORG_GRADLE_PROJECT_abiList: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
       RESOURCE_REPO: Maa-Assistant-PVZ-The-best/MAAPVZ
@@ -668,6 +672,7 @@ jobs:
       MAAEND_REPO: MaaEnd/MaaEnd
       AGENT_NDK_VERSION: 29.0.14206865
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
+      ORG_GRADLE_PROJECT_abiList: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
     steps:

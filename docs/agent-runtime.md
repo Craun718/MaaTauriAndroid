@@ -20,46 +20,68 @@
     └── libMaaAgentServer.so
 ```
 
-出包时它由配方的 `bundle` 指向，构建进 APK 的 assets；设备上由 `AgentRuntimeManager` 解包到应用私有目录，按 `[[agent.runtimes]]` 拉起子进程。ZIP 有两条硬性约束（`ZipSafety` / `validateAgentBundle` 强制）：
+出包时它由配方的 `bundle` 指向，构建进 APK 的 assets；设备上由 `AgentRuntimeManager` 解包到应用私有目录，按 `[[agent.runtimes]]` 拉起子进程。ZIP 有两条硬性约束（`ZipSafety` / `AgentRuntimeZip` 强制）：
 
 - **不能含符号链接**——打包时解引用成普通文件，解不开的链接直接报错；
 - **不能触发 ZIP64**——条目数上限 0xFFFF，超限直接失败，而不是产出一个设备端打不开的包。
 
-## 一键与分步
+## 已有本地资源：构建 Python runtime
 
-`interface.json` 不声明 agent 时，不需要 runtime ZIP，配方也不要写 `[agent]`。下面所有 runtime 构建步骤都只发生在资源确实声明了 agent 的场景。
+先看资源的 `interface.json`：未声明 `agent` 就不需要 runtime ZIP，配方也不要写 `[agent]`。使用 C++、Go 或 Rust agent 时，见下方「编译型 agent（ELF）」。以下步骤只适用于 Python agent。
+
+从 MaaTauriAndroid 仓库根目录运行：
 
 ```bash
-scripts/setup.sh                              # MaaFramework 原生库
-python3 scripts/build-resource.py \
-  https://github.com/MAA1999/M9A.git \
-  --id m9a --ref f4640501729562a7106a39bdad48274c6c8ba424 \
-  --submodules --exclude pillow --require pillow==11.0.0
+python3 scripts/build-agent-runtime.py \
+  --project-dir "/path/to/your/resource" \
+  --out "/path/to/your/resource-agent-runtime-arm64-v8a.zip"
 ```
 
-`build-resource.py` 接收任意 Git URL，克隆指定 ref 及其子模块，先调用 `prepare-pi.py` 适配 interface 位置和 OCR 模型，再调用通用 runtime 脚本；传 `--skip-runtime` 时会在 PI 准备和 MaaFramework 下载后停止，供编译型 agent 自己构建。资源目录和 Python runtime ZIP 名字来自 `--id`；省略时从仓库名推导。`--abi arm64-v8a|x86_64` 选择 runtime ABI，默认保持 arm64；x86_64 runtime 还需要对应的壳层构建，内置 profile 会通过 `{abi}` 自动解析。`build-agent-runtime.sh` 本身继续保持通用：`--project-dir` 与 `--out` 必填，其余参数都有默认值（`--help` 查看完整说明）。仓库内置项目的完整调用参数见下文「仓库内置项目的构建参数」。
+把两个示例路径分别替换成你的资源目录和 ZIP 输出位置。脚本使用资源目录里的 `requirements.txt`；文件在别处时用 `--requirements` 指定。如果没有额外 Python 依赖，传一个空的 requirements 文件即可。这个脚本只组装 runtime，不克隆资源，也不修改 `interface.json`。
 
-没有 `requirements.txt` 的 Python agent 项目会得到一个空的依赖锁，仍会打包预编译 Python 核心和 Maa agent 库；编译型 agent 仍需要单独的打包流程。
+默认目标是 `arm64-v8a`。如需 `x86_64`，加 `--abi x86_64`，并让 ZIP 文件名、配方中的 `{abi}` 和 APK 的目标架构一致。其他参数见 `python3 scripts/build-agent-runtime.py --help`。
 
-`scripts/build_apk.py` 是从已有资源目录到 APK 的半自动构建入口。它按 profile 判断是否需要 runtime：
+把产出的 ZIP 填到配方的 `[[agent.runtimes]].bundle`；每个 agent 对应一个 ZIP，按 `interface.json` 中的声明顺序填写。ZIP 不提交到 Git。配方与 APK 命令见[资源接入](resource-packaging.md)。如果直接用 Tauri/Gradle 出包，先用 `scripts/setup.sh` 下载与目标 ABI 对应的 APK 原生库；下面的 `build_apk.py` 会自己准备原生库。
 
-| profile 配置 | `build_apk.py` 选项 | agent core | runtime ZIP |
-| --- | --- | --- | --- |
-| 没有 `[agent]` / `[[agent.runtimes]]` | 不需要 runtime 选项 | 不构建 | 不准备 |
-| 有 `[agent]` / `[[agent.runtimes]]` | 默认 | 从源码交叉编译 | 用 core 和资源项目的 Python 依赖重新打包 |
-| 有 `[agent]` / `[[agent.runtimes]]` | `--use-prebuilt-core` | 下载预编译产物 | 仍重新打包 |
-| 有 `[agent]` / `[[agent.runtimes]]` | `--reuse-runtime-zip` | 不构建 | 直接复用 profile `bundle` 指向的本地 ZIP，但该 ZIP 必须已存在 |
+## 在 CI 中从 Git 提交构建
 
-`--reuse-runtime-zip` 只用于已有 runtime 产物的 profile；没有 agent 时不要传它。`build_apk.py` 的旧选项 `--skip-runtime` 仍保留为隐藏兼容别名，新调用应使用 `--reuse-runtime-zip`。`build-resource.py` 的 `--skip-runtime` 是另一个语义：它让资源准备在 Python runtime 打包前停止，供编译型 agent 自己构建。
+已有资源目录时跳过本节。`build-resource.py` 只在 GitHub Actions 中运行，用来从同一个提交重建资源和 runtime。它将资源检出到 `resource/<id>`，不会覆盖已有目录；随后下载对应 ABI 的 MaaFramework 原生库、整理 PI，再调用上面的 runtime 脚本。
 
-runtime ZIP 是构建产物，不进 git——CI 每次重新构建。Python 项目的本地构建保持 `<项目>-agent-runtime-<abi>.zip` 这个名字（profile 的 `bundle` 按它解析）；CI 在上传前会把它改名为 `<项目>-agent-runtime-<abi>-<7 位 commit hash>.zip`，APK 同理，便于把下载到的包对应回具体提交。MaaEnd 是双编译型 agent 例外：CI 上传一个 `maaend-agent-runtime-<abi>-<hash>` artifact，其中包含 `maaend-go-service-runtime-<abi>-<hash>.zip` 和 `maaend-cpp-algo-runtime-<abi>-<hash>.zip` 两个 bundle。
+在 workflow 的 `run` 步骤中使用，例如：
+
+```bash
+python3 scripts/build-resource.py \
+  "https://github.com/example/resource.git" \
+  --id my_project --ref commit_hash
+```
+
+把 URL 和 `commit_hash` 换成资源仓库地址与实际提交哈希。默认输出 `resource/my_project-agent-runtime-arm64-v8a.zip`。**只有资源仓库依赖 Git 子模块时才加 `--submodules`**，脚本会递归检出各子模块锁定的提交。它与 Python 依赖安装无关。
+
+如果只准备资源、不构建 Python runtime，例如资源没有 agent，或要自己交叉编译 agent，加 `--skip-runtime`。
+
+## 从本地配方构建 APK
+
+`scripts/build_apk.py` 从已有资源目录和本地配方构建 APK。对 Python agent，可选以下方式：
+
+| 配方或选项 | runtime 处理 |
+| --- | --- |
+| 配方没有 `[agent]` | 不准备 runtime |
+| 默认 | 从源码构建 core，再组装 Python runtime |
+| `--use-prebuilt-core` | 下载预编译 core，再组装 Python runtime |
+| `--reuse-runtime-zip` | 复用配方中的所有已有 ZIP，不重新组装 runtime |
+
+默认模式和 `--use-prebuilt-core` 都只组装配方中的第一个 runtime。若配方声明了多个 runtime，先分别准备好所有 ZIP，再用 `--reuse-runtime-zip` 构建 APK。自行打包的编译型 agent 也用这个选项。
+
+复用时会逐个检查 ZIP 是否含目标 ABI 的两个 Maa agent 库。Python ZIP 必须有版本清单；Python ZIP 和带清单的编译型 ZIP 都会核对清单里的 ABI 和 MaaFramework 版本。旧的编译型 ZIP 没有清单，只有 APK 使用带版本标记的标准原生库时，Gradle 才会用 SHA-256 比对 ZIP 内的两个库。新打包的编译型 agent 请用下文的 `pack_compiled_agent.py` 生成带清单的 ZIP。
+
+`build_apk.py` 的旧参数 `--skip-runtime` 是 `--reuse-runtime-zip` 的兼容别名；它与 CI 脚本里「只准备资源」的 `--skip-runtime` 用途不同。
 
 ## 流水线三步
 
-`scripts/build-agent-runtime.sh` 做三件事：
+`scripts/build-agent-runtime.py` 做三件事：
 
 1. **组装 Python 核心 + site-packages**：仓库内 `scripts/build_agent_bundle.py`（vendored 自 MaaFwApp，AGPL-3.0，来源 commit 见文件头；升级脚本时手动同步副本并同步头注释）从 MaaAgentCoreAndroid 的 release 下载预编译核心（CPython + 标准库 + `maa` 包，仓库与版本由 `MAAFW_CORE_REPO` / `MAAFW_CORE_TAG` 钉定，缓存在 `.cache/maafw/`），再用资源项目自己的 `requirements.txt` 装依赖——Android 轮子来自 Chaquopy 索引（`--extra-index-url https://chaquo.com/pypi-13.1/`），装完剪掉排除列表里的包，纯 Python 的收进 `pure.zip`。
-2. **备 agent 库**：仅当 `vendor/maa/android/<abi>/.maafw-version` 与 `MAAFW_VERSION` 一致且两个库均存在时，复用其中的 `libMaaAgentClient.so` / `libMaaAgentServer.so`；否则使用该版本的缓存或从 MaaFramework release 下载对应架构。构建 APK 前仍须通过 `scripts/setup.sh <abi>` 更新壳内原生库，使其与 bundle 对齐。
+2. **备 agent 库**：仅当 `vendor/maa/android/<abi>/.maafw-version` 与 `MAAFW_VERSION` 一致且两个库均存在时，复用其中的 `libMaaAgentClient.so` / `libMaaAgentServer.so`；否则使用该版本的缓存或从 MaaFramework release 下载对应架构。直接用 Tauri/Gradle 构建 APK 前，使用 `scripts/setup.sh <abi>` 准备配套的壳内原生库。
 3. **打包**：`src-tauri/profiles/pack_agent_bundle.py` 把 bundle 目录和两个 `.so` 打成上述约束的 ZIP，并校验 `lib/<abi>/` 里两个 `.so` 齐全。
 
 ## 版本钉定
@@ -81,11 +103,11 @@ NumPy 仍为 2.3.2，StrEnum 仍为 0.4.15。OpenCV 和 ORT 均使用目标 CPyt
 
 ```bash
 python3 scripts/build_agent_core.py \
-  --python-version 3.13.15 --maafw-version 5.15.0 \
+  --python-version 3.13.15 --maafw-version 6.0.0b3 \
   --work-dir build/agent-core --jobs 2
 
-scripts/build-agent-runtime.sh \
-  --project-dir <你的资源目录> --out /tmp/agent-runtime.zip \
+python3 scripts/build-agent-runtime.py \
+  --project-dir "/path/to/your/resource" --out /tmp/agent-runtime.zip \
   --core build/agent-core/dist/agent-core-3.13.15-arm64-v8a.tar.gz
 ```
 
@@ -95,30 +117,19 @@ core 的 `provides` 会声明这两者及 ORT 的依赖，runtime 组装会跳�
 
 ### 下载预编译 core
 
-MaaFramework 版本集中在仓库根目录 `.maafwversion`（单行 release tag），`scripts/env.sh`、Rust 构建和资源 APK CI 共用该文件。预编译 core 的来源和 tag 仍配置在 `scripts/env.sh`（CI 中的 core tag 需同步）；均可用同名环境变量覆盖：
+MaaFramework 版本集中在仓库根目录 `.maafwversion`（单行 release tag），`scripts/env.sh`、Rust 构建和资源 APK CI 共用该文件。预编译 core 的默认来源和 tag 由 `scripts/build_agent_bundle.py` 定义（CI 中的 core tag 需同步）。独立组装 runtime 时可用同名环境变量选用另一套相互匹配的版本；MTA 自身的 APK 构建要求原生包匹配 `.maafwversion` 中与 Rust 绑定配套的版本：
 
 | 变量 | 值 | 作用 |
 |:---|:---|:---|
-| `MAAFW_VERSION` | `v5.15.0` | 从 `.maafwversion` 读取的 MaaFramework 原生库版本（`vendor/maa` 与兜底下载） |
+| `MAAFW_VERSION` | `v6.0.0-beta.3` | 从 `.maafwversion` 读取的 MaaFramework 原生库版本（`vendor/maa` 与兜底下载） |
 | `MAAFW_CORE_REPO` | `Craun718/MaaAgentCoreAndroid` | 预编译 Python 核心的来源 fork |
-| `MAAFW_CORE_TAG` | `agent-core-3.13.15-maafw5.15.0` | 核心版本（对应 MaaFW 5.15.0） |
+| `MAAFW_CORE_TAG` | `agent-core-3.13.15-maafw6.0.0b3` | 核心版本（PyPI 包版本为 `6.0.0b3`） |
 
-对齐规则：核心自带的 Python `maa` 包版本**覆盖** `requirements.txt` 里的 `maafw` 钉定，所以升级 MaaFramework 时必须连 `MAAFW_CORE_TAG` 一起换。Python agent 与原生库之间走 AgentClient/Server IPC，patch 版本间保持兼容。
+下载或复用缓存时，组装脚本会按仓库、release tag 和 ABI 对照 `scripts/build_agent_bundle.py` 中固定的 SHA-256，校验通过后才重新解包。如果缓存校验失败，构建会停止；可删除报错所指的归档后重试。更换远程 core 时需同步录入可信的 SHA-256；显式传入 `--core` 的本地产物由调用方自行验证。
 
-上述已有 tag 的内容不变；资源 APK 的现有 CI 仍下载它，maapvz 的 `--exclude onnxruntime` 也继续用于旧 core。使用新库时，通过 `--core` 传入新产物，或发布新 core 后再更新 tag。新 core 已提供 ORT 时，requirements 中的排除参数不会删除 core 自带的副本。
+对齐规则：核心自带的 Python `maa` 包版本**覆盖** `requirements.txt` 里的 `maafw` 钉定，所以升级 MaaFramework 时必须连 `MAAFW_CORE_TAG` 一起换。Python agent 与原生库之间走 AgentClient/Server IPC；v6.0.0-beta.3 使用协议 9，不要与 5.x 的库混用。组装时会在安装依赖前核对 core 清单的 ABI 和版本；Git tag `v6.0.0-beta.3` 与 Python 版本 `6.0.0b3` 视作同版。
 
-## 仓库内置项目的构建参数
-
-各资源只差 `requirements.txt` 与排除/重钉列表。URL、ref 和 runtime 参数由 CI 调用 `scripts/build-resource.py` 时传入；PI 组装由 `scripts/prepare-pi.py` 自动适配：
-
-| 项目 | 重钉 | 排除 |
-|:---|:---|:---|
-| m9a | `pillow==11.0.0` | `pillow` |
-| narutomobile | `pillow==11.0.0` | `pillow` `win32-setctime` `colorama` `jeepney` |
-| maapvz | `pillow==11.0.0` | `pillow` `win32-setctime` `colorama` `jeepney` `onnxruntime` |
-| maaend | 不适用 | 不适用；上游脚本交叉编译 `go-service` 与 `cpp-algo` |
-
-模式是统一的：先排除依赖解析默认选中的版本，再用 `--require` 钉回 Chaquopy 索引上有 Android 轮子的版本（桌面 PyPI 上的 pillow 没有 arm64 Android 轮子）；纯桌面依赖直接剪掉。
+默认预编译 core 不含 Python `onnxruntime`。资源项目确实需要它时，可通过 `--core` 提供带 Android 对应实现的 core，或发布新 core 后更新 tag。
 
 ### `--exclude` 的替换语义与当前限制
 
@@ -145,34 +156,13 @@ core 自带库的替换目前还有限制：
 
 例如，项目声明了 `onnxruntime`，同时传入 `--exclude onnxruntime`，且 core 提供 Android ORT 时，应保留 ORT 的需求并选择 core 实现。OpenCV 的 `opencv-python` / `opencv-python-headless` 名称应归一到同一个组件；ORT 的 Python 依赖和 `libc++_shared.so` 应按依赖关系保留，不能因为移除某个组件而删掉其他组件仍需要的文件。
 
-### MaaEnd 例外
-
-MaaEnd `v2.32.0`（commit `5501b27f3b3f552e8897a8839521dd36caf617a9`）有两个编译型 agent。CI 先用 `build-resource.py --submodules --prepare ... --skip-runtime` 组装 PI，并把 `AndroidOpenGame` 插到 `DailyFull` / `QuickDaily` / `RealtimeAssist` 三个预设首位；随后按上游 `tools/build_android_agents.py` 交叉编译，再用 `scripts/pack_compiled_agent.py` 分别产出两个 ZIP。两个 ZIP 与 `interface.json` 的 agent 顺序一一对应，不能合成一个 bundle，否则 APK 会把同一份 agent 负载重复打包两次。
-
-## 给下游：为自己的资源构建
-
-`build-agent-runtime.sh` 对任何资源项目都是直接可用的通用脚本（内部组装与打包分别由 `scripts/build_agent_bundle.py` 和 `src-tauri/profiles/pack_agent_bundle.py` 完成，`--help` 可看全部参数）：
-
-```bash
-scripts/build-agent-runtime.sh \
-  --project-dir <你的资源目录> \
-  --out /tmp/你的-runtime-arm64-v8a.zip \
-  [--requirements <文件>] \
-  [--exclude pkg]... [--require spec]... \
-  [--abi arm64-v8a|x86_64] [--extra-index-url url]... [--work <缓存目录>]
-```
-
-核心（CPython + 标准库 + `maa` 包）默认取 `scripts/env.sh` 钉定的 `MAAFW_CORE_REPO` / `MAAFW_CORE_TAG`，需要对齐壳内 MaaFramework 版本时用同名环境变量覆盖。
-
-然后在配方里把 `[[agent.runtimes]]` 的 `bundle` 指向产出的 ZIP，条数与 PI 的 `agent[]` 一一对应。PI 没声明 agent 时，配方里的 `agent` 整段删掉即可。
-
 ## 编译型 agent（ELF）
 
 `[[agent.runtimes]]` 只声明一个 ZIP（`bundle`）、包内可执行体路径（`exec`）、要标记可执行的文件（`executables`）、命令行（`args`）、工作目录（`working_dir`）与环境（`env`）。Rust 侧每次运行给每个 runtime 起一个 `AgentClient` TCP，端口经 `{identifier}` 占位符传给子进程；Kotlin 侧用 `ProcessBuilder` 直接执行 `exec`。C++ / Go / Rust 单文件 ELF（或二进制 + 共享库）把可执行体放进 bundle 即可，配方写法见 [打包规则与配方说明](resource-packaging.md)。
 
 编译型 agent 的包体约束：
 
-- **包体**：bundle 是普通 ZIP，须满足无符号链接、条目数不超 0xFFFF，且构建期 `validateAgentBundle` 强制包内含 `lib/<abi>/libMaaAgentClient.so` 与 `libMaaAgentServer.so`。子进程真正需要的是 Server 库（链接它，或经 `MAAFW_BINARY_PATH` / `LD_LIBRARY_PATH` 加载）；Client 库只被壳内宿主进程使用，但每个 bundle 仍必须带上。
+- **包体**：bundle 是普通 ZIP，须满足无符号链接、条目数不超 0xFFFF，且构建期 `AgentRuntimeZip` 强制包内含 `lib/<abi>/libMaaAgentClient.so` 与 `libMaaAgentServer.so`。子进程真正需要的是 Server 库（链接它，或经 `MAAFW_BINARY_PATH` / `LD_LIBRARY_PATH` 加载）；Client 库只被壳内宿主进程使用，但每个 bundle 仍必须带上。
 - **打包工具**：优先用 `scripts/pack_compiled_agent.py` 打包单 ELF agent；用普通 `zip` 时自行保证无符号链接、条目数不超 0xFFFF。
 - **通信协议**：子进程必须实现 MaaFW 的 AgentServer 侧，监听 `{identifier}`（TCP 端口）与壳内 `AgentClient` 走 AgentClient/Server IPC。`interface.json` 的 `agent.child_args` 指向入口——ELF 就写包内二进制路径，`agent/` 目录整体随 PI 打包。
 
@@ -208,6 +198,6 @@ python3 scripts/pack_compiled_agent.py \
 如果手写 bundle 目录，出包只需把目录压成 ZIP，`exec` 与 `executables` 指向的文件在设备端会被 `AgentRuntimeManager` 自动标成可执行：
 
 ```bash
-cd <bundle 目录>
+cd "/path/to/bundle"
 zip -r compiled-agent-runtime.zip .
 ```

@@ -37,8 +37,9 @@ jobs:
               - 'scripts/prepare-pi.py'
               - 'scripts/prepare-maaend.py'
               - 'scripts/pack_compiled_agent.py'
-              - 'scripts/build-agent-runtime.sh'
+              - 'scripts/build-agent-runtime.py'
               - 'scripts/build_agent_bundle.py'
+              - 'scripts/agent_runtime_versions.py'
               - 'scripts/fetch-maafw.sh'
               - 'scripts/env.sh'
               - '.maafwversion'
@@ -199,7 +200,7 @@ jobs:
     env:
       # The Python agent runtime is built by the vendored script
       # scripts/build_agent_bundle.py (AGPL-3.0, from MaaFwApp);
-      # The core repository and tag default to the pins in scripts/env.sh.
+      # MAAFW_CORE_REPO defaults to the repository in build_agent_bundle.py.
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
       # Gradle also configures the project when Tauri omits its ABI flags.
       ORG_GRADLE_PROJECT_abiList: ${{ inputs.android_abi || 'arm64-v8a' }}
@@ -208,14 +209,6 @@ jobs:
       RESOURCE_REPO: MAA1999/M9A
     steps:
       - uses: actions/checkout@v7
-
-      - name: Read MaaFramework version
-        run: |
-          source scripts/env.sh
-          {
-            echo "MAAFW_VERSION=$MAAFW_VERSION"
-            echo "MAAFW_CORE_TAG=$MAAFW_CORE_TAG"
-          } >> "$GITHUB_ENV"
 
       - name: Resolve latest stable M9A release
         id: resource_release
@@ -234,6 +227,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - name: Read MaaFramework and Python Agent Core versions
+        run: |
+          source scripts/env.sh
+          core_tag="$(PYTHONPATH=scripts python3 -B -c 'from build_agent_bundle import CORE_TAG; print(CORE_TAG)')"
+          {
+            echo "MAAFW_VERSION=$MAAFW_VERSION"
+            echo "MAAFW_CORE_TAG=$core_tag"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
@@ -259,12 +260,12 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/maafw
-          key: agent-downloads-${{ env.ANDROID_ABI }}-${{ env.MAAFW_CORE_TAG }}-${{ env.MAAFW_VERSION }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.sh') }}
+          key: agent-downloads-${{ env.ANDROID_ABI }}-${{ env.MAAFW_CORE_TAG }}-${{ env.MAAFW_VERSION }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.py') }}
       - name: Cache the M9A Python dependencies
         uses: actions/cache@v6
         with:
           path: .cache/pip
-          key: m9a-agent-wheels-${{ env.ANDROID_ABI }}-${{ steps.resource_release.outputs.ref }}-${{ env.MAAFW_CORE_TAG }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.sh') }}
+          key: m9a-agent-wheels-${{ env.ANDROID_ABI }}-${{ steps.resource_release.outputs.ref }}-${{ env.MAAFW_CORE_TAG }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.py') }}
       # Pin the debug keystore. Without this every run generates a fresh one, so
       # each APK is signed with a different key: `adb install -r` then fails with
       # INSTALL_FAILED_UPDATE_INCOMPATIBLE and verifying a build on a device
@@ -382,14 +383,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Read MaaFramework version
-        run: |
-          source scripts/env.sh
-          {
-            echo "MAAFW_VERSION=$MAAFW_VERSION"
-            echo "MAAFW_CORE_TAG=$MAAFW_CORE_TAG"
-          } >> "$GITHUB_ENV"
-
       - name: Resolve latest stable NarutoMobile release
         id: resource_release
         run: |
@@ -407,6 +400,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - name: Read MaaFramework and Python Agent Core versions
+        run: |
+          source scripts/env.sh
+          core_tag="$(PYTHONPATH=scripts python3 -B -c 'from build_agent_bundle import CORE_TAG; print(CORE_TAG)')"
+          {
+            echo "MAAFW_VERSION=$MAAFW_VERSION"
+            echo "MAAFW_CORE_TAG=$core_tag"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
@@ -432,12 +433,12 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/maafw
-          key: agent-downloads-${{ env.ANDROID_ABI }}-${{ env.MAAFW_CORE_TAG }}-${{ env.MAAFW_VERSION }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.sh') }}
+          key: agent-downloads-${{ env.ANDROID_ABI }}-${{ env.MAAFW_CORE_TAG }}-${{ env.MAAFW_VERSION }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.py') }}
       - name: Cache the NarutoMobile Python dependencies
         uses: actions/cache@v6
         with:
           path: .cache/pip
-          key: narutomobile-agent-wheels-${{ env.ANDROID_ABI }}-${{ steps.resource_release.outputs.ref }}-${{ env.MAAFW_CORE_TAG }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.sh') }}
+          key: narutomobile-agent-wheels-${{ env.ANDROID_ABI }}-${{ steps.resource_release.outputs.ref }}-${{ env.MAAFW_CORE_TAG }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.py') }}
 
       - name: Cache the Android debug keystore
         uses: actions/cache@v6
@@ -528,14 +529,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Read MaaFramework version
-        run: |
-          source scripts/env.sh
-          {
-            echo "MAAFW_VERSION=$MAAFW_VERSION"
-            echo "MAAFW_CORE_TAG=$MAAFW_CORE_TAG"
-          } >> "$GITHUB_ENV"
-
       - name: Resolve latest stable MAAPVZ release
         id: resource_release
         run: |
@@ -553,6 +546,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - name: Read MaaFramework and Python Agent Core versions
+        run: |
+          source scripts/env.sh
+          core_tag="$(PYTHONPATH=scripts python3 -B -c 'from build_agent_bundle import CORE_TAG; print(CORE_TAG)')"
+          {
+            echo "MAAFW_VERSION=$MAAFW_VERSION"
+            echo "MAAFW_CORE_TAG=$core_tag"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
@@ -578,12 +579,12 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .cache/maafw
-          key: agent-downloads-${{ env.ANDROID_ABI }}-${{ env.MAAFW_CORE_TAG }}-${{ env.MAAFW_VERSION }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.sh') }}
+          key: agent-downloads-${{ env.ANDROID_ABI }}-${{ env.MAAFW_CORE_TAG }}-${{ env.MAAFW_VERSION }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.py') }}
       - name: Cache the MAAPVZ Python dependencies
         uses: actions/cache@v6
         with:
           path: .cache/pip
-          key: maapvz-agent-wheels-${{ env.ANDROID_ABI }}-${{ steps.resource_release.outputs.ref }}-${{ env.MAAFW_CORE_TAG }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.sh') }}
+          key: maapvz-agent-wheels-${{ env.ANDROID_ABI }}-${{ steps.resource_release.outputs.ref }}-${{ env.MAAFW_CORE_TAG }}-${{ hashFiles('scripts/build_agent_bundle.py', 'scripts/build-agent-runtime.py') }}
 
       - name: Cache the Android debug keystore
         uses: actions/cache@v6

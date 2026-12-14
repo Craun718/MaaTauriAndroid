@@ -3,8 +3,8 @@ use crate::domain::types::{ControllerDefinition, ResolvedTask, ResourceDefinitio
 #[cfg(target_os = "android")]
 use jni::objects::{GlobalRef, JClass, JString};
 use maa_framework::{
-    common::MaaStatus, controller::Controller, resource::Resource, tasker::Tasker,
-    AndroidNativeControllerConfig, AndroidScreenResolution,
+    common::MaaStatus, controller::Controller, notification::ResourceLoadError, resource::Resource,
+    tasker::Tasker, AndroidNativeControllerConfig, AndroidScreenResolution,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -23,6 +23,8 @@ pub enum RuntimeError {
     ControlDisconnected,
     #[error("OCR model is incomplete: {0}")]
     OcrModelIncomplete(String),
+    #[error("resource bundle {path} could not be loaded{details}")]
+    ResourceBundleLoad { path: PathBuf, details: String },
     #[error("screen dimensions are unavailable")]
     ScreenSizeUnavailable,
     #[error("MaaFramework error: {0}")]
@@ -1266,19 +1268,9 @@ pub fn create_session(
         _ => None,
     };
 
-    for relative in &resolved.resource.paths {
-        let path = resource_path(project_root, relative);
-        if !path.is_dir() {
-            return Err(RuntimeError::LibraryNotLoaded(format!(
-                "resource bundle does not exist: {}",
-                path.display()
-            )));
-        }
-        resource
-            .post_bundle(&path.to_string_lossy())
-            .map_err(RuntimeError::from)?
-            .wait();
-    }
+    load_resource_bundles(project_root, &resolved.resource.paths, |path| {
+        load_resource_bundle(&resource, path)
+    })?;
     if !resource.loaded() {
         return Err(RuntimeError::Maa("resource loading failed".to_string()));
     }
@@ -1317,19 +1309,9 @@ pub fn create_session(
         }
     }
 
-    for relative in &attached_paths {
-        let path = resource_path(project_root, &relative);
-        if !path.is_dir() {
-            return Err(RuntimeError::LibraryNotLoaded(format!(
-                "attached resource bundle does not exist: {}",
-                path.display()
-            )));
-        }
-        resource
-            .post_bundle(&path.to_string_lossy())
-            .map_err(RuntimeError::from)?
-            .wait();
-    }
+    load_resource_bundles(project_root, &attached_paths, |path| {
+        load_resource_bundle(&resource, path)
+    })?;
     if !resource.loaded() {
         return Err(RuntimeError::Maa(
             "attached resource loading failed".to_string(),
@@ -1349,6 +1331,64 @@ pub fn create_session(
         tasker,
         agent: agent_session,
     })
+}
+
+fn load_resource_bundles(
+    project_root: &str,
+    paths: &[String],
+    mut load: impl FnMut(&Path) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    for relative in paths {
+        load(&resource_path(project_root, relative))?;
+    }
+    Ok(())
+}
+
+fn load_resource_bundle(resource: &Resource, path: &Path) -> Result<(), RuntimeError> {
+    if !path.is_dir() {
+        return Err(RuntimeError::ResourceBundleLoad {
+            path: path.to_path_buf(),
+            details: ": directory does not exist".to_string(),
+        });
+    }
+    let job = resource
+        .post_bundle(&path.to_string_lossy())
+        .map_err(|error| RuntimeError::ResourceBundleLoad {
+            path: path.to_path_buf(),
+            details: format!(": {error}"),
+        })?;
+    if job.wait().is_success() {
+        return Ok(());
+    }
+    let errors = resource
+        .get_load_detail(job.id)
+        .ok()
+        .flatten()
+        .and_then(|detail| detail.errors)
+        .unwrap_or_default();
+    Err(resource_bundle_load_error(path, &errors))
+}
+
+fn resource_bundle_load_error(path: &Path, errors: &[ResourceLoadError]) -> RuntimeError {
+    let mut details = String::new();
+    for error in errors {
+        details.push_str(if details.is_empty() { ": " } else { "; " });
+        details.push_str(&error.code);
+        for (name, value) in [
+            ("file", &error.file),
+            ("node", &error.node),
+            ("field", &error.field),
+            ("pointer", &error.pointer),
+        ] {
+            if let Some(value) = value {
+                details.push_str(&format!(", {name}={value}"));
+            }
+        }
+    }
+    RuntimeError::ResourceBundleLoad {
+        path: path.to_path_buf(),
+        details,
+    }
 }
 
 /// `controller.attach_resource_path` extras loaded after the selected resource's
@@ -1728,6 +1768,74 @@ mod tests {
                 "adbInputRestricted": false,
                 "eyeProtectionSource": null
             })
+        );
+    }
+
+    #[test]
+    fn bundles_load_in_order_and_a_later_success_cannot_mask_a_failure() {
+        let paths = [
+            "base".to_string(),
+            "broken".to_string(),
+            "extra".to_string(),
+        ];
+        let mut visited = Vec::new();
+        let error = load_resource_bundles("/project", &paths, |path| {
+            visited.push(path.to_path_buf());
+            if path.ends_with("broken") {
+                return Err(resource_bundle_load_error(path, &[]));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(
+            visited,
+            [
+                PathBuf::from("/project/base"),
+                PathBuf::from("/project/broken")
+            ]
+        );
+        assert_eq!(
+            error.to_string(),
+            "resource bundle /project/broken could not be loaded"
+        );
+    }
+
+    #[test]
+    fn attached_bundle_failure_names_its_source_after_the_base_bundles_load() {
+        let mut visited = Vec::new();
+        let errors = [ResourceLoadError {
+            code: "node_reference_not_found".to_string(),
+            file: Some("pipeline/example.json".to_string()),
+            node: Some("Start".to_string()),
+            pointer: Some("/Start/next/0".to_string()),
+            field: Some("next".to_string()),
+            target: None,
+        }];
+        let mut load = |path: &Path| {
+            visited.push(path.to_path_buf());
+            if path.ends_with("attached") {
+                return Err(resource_bundle_load_error(path, &errors));
+            }
+            Ok(())
+        };
+        load_resource_bundles(
+            "/project",
+            &["base".to_string(), "overlay".to_string()],
+            &mut load,
+        )
+        .unwrap();
+        let error = load_resource_bundles("/project", &["attached".to_string()], load).unwrap_err();
+        assert_eq!(
+            visited,
+            [
+                PathBuf::from("/project/base"),
+                PathBuf::from("/project/overlay"),
+                PathBuf::from("/project/attached"),
+            ]
+        );
+        assert_eq!(
+            error.to_string(),
+            "resource bundle /project/attached could not be loaded: node_reference_not_found, file=pipeline/example.json, node=Start, field=next, pointer=/Start/next/0"
         );
     }
 

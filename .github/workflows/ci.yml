@@ -199,8 +199,7 @@ jobs:
     env:
       # The Python agent runtime is built by the vendored script
       # scripts/build_agent_bundle.py (AGPL-3.0, from MaaFwApp);
-      # MAAFW_CORE_REPO defaults to scripts/env.sh.
-      MAAFW_CORE_TAG: agent-core-3.13.15-maafw5.15.0
+      # The core repository and tag default to the pins in scripts/env.sh.
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
@@ -211,7 +210,10 @@ jobs:
       - name: Read MaaFramework version
         run: |
           source scripts/env.sh
-          echo "MAAFW_VERSION=$MAAFW_VERSION" >> "$GITHUB_ENV"
+          {
+            echo "MAAFW_VERSION=$MAAFW_VERSION"
+            echo "MAAFW_CORE_TAG=$MAAFW_CORE_TAG"
+          } >> "$GITHUB_ENV"
 
       - name: Resolve latest stable M9A release
         id: resource_release
@@ -370,7 +372,6 @@ jobs:
       actions: write
       contents: read
     env:
-      MAAFW_CORE_TAG: agent-core-3.13.15-maafw5.15.0
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
@@ -381,7 +382,10 @@ jobs:
       - name: Read MaaFramework version
         run: |
           source scripts/env.sh
-          echo "MAAFW_VERSION=$MAAFW_VERSION" >> "$GITHUB_ENV"
+          {
+            echo "MAAFW_VERSION=$MAAFW_VERSION"
+            echo "MAAFW_CORE_TAG=$MAAFW_CORE_TAG"
+          } >> "$GITHUB_ENV"
 
       - name: Resolve latest stable NarutoMobile release
         id: resource_release
@@ -513,7 +517,6 @@ jobs:
       actions: write
       contents: read
     env:
-      MAAFW_CORE_TAG: agent-core-3.13.15-maafw5.15.0
       ANDROID_ABI: ${{ inputs.android_abi || 'arm64-v8a' }}
       ANDROID_RUST_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64-linux-android' || 'aarch64-linux-android' }}
       TAURI_ANDROID_TARGET: ${{ inputs.android_abi == 'x86_64' && 'x86_64' || 'aarch64' }}
@@ -524,7 +527,10 @@ jobs:
       - name: Read MaaFramework version
         run: |
           source scripts/env.sh
-          echo "MAAFW_VERSION=$MAAFW_VERSION" >> "$GITHUB_ENV"
+          {
+            echo "MAAFW_VERSION=$MAAFW_VERSION"
+            echo "MAAFW_CORE_TAG=$MAAFW_CORE_TAG"
+          } >> "$GITHUB_ENV"
 
       - name: Resolve latest stable MAAPVZ release
         id: resource_release

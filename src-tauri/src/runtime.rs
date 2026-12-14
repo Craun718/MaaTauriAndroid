@@ -1474,13 +1474,18 @@ pub fn task_failed_event(
 /// them in the UI. MaaFramework has no pause API, so the in-flight task
 /// keeps running — the gate only holds back the next task. Stopping the
 /// run breaks the wait.
-fn wait_for_modal_acks(tasker: &Arc<Tasker>) {
+fn wait_for_modal_acks(tasker: &Arc<Tasker>) -> bool {
     while crate::focus::pending_modals() > 0 {
         if tasker.stopping() {
-            return;
+            return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    !tasker.stopping()
+}
+
+fn task_was_stopped(status: MaaStatus, stopping: impl FnOnce() -> bool) -> bool {
+    status.cancelled() || (!status.is_success() && stopping())
 }
 
 /// Collects task failures while the queue keeps advancing. MaaFwApp (and MXU)
@@ -1591,10 +1596,9 @@ pub fn run_tasks(
     let total = tasks.iter().filter(|task| task.enabled).count() as u32;
     let mut failures = FailureLog::default();
     for (index, task) in tasks.iter().filter(|task| task.enabled).enumerate() {
-        if tasker.stopping() {
+        if !wait_for_modal_acks(tasker) {
             return Ok(failures.into_stopped_outcome());
         }
-        wait_for_modal_acks(tasker);
         progress(index as u32 + 1, total, task);
         logger
             .append_to_ui(
@@ -1612,11 +1616,11 @@ pub fn run_tasks(
             .post_task(&task.task.entry, &pipeline.to_string())
             .map_err(RuntimeError::from)?;
         let status = job.wait();
+        if task_was_stopped(status, || tasker.stopping()) {
+            return Ok(failures.into_stopped_outcome());
+        }
         if status.is_success() {
             continue;
-        }
-        if tasker.stopping() {
-            return Ok(failures.into_stopped_outcome());
         }
         let entry = task.task.entry.clone();
         let task_name = task.task.name.clone();
@@ -1769,6 +1773,18 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_status_is_terminal_even_after_the_tasker_settles() {
+        assert!(task_was_stopped(MaaStatus::CANCELLED, || false));
+    }
+
+    #[test]
+    fn task_failure_and_pipeline_stop_task_keep_their_framework_results() {
+        assert!(!task_was_stopped(MaaStatus::FAILED, || false));
+        assert!(task_was_stopped(MaaStatus::FAILED, || true));
+        assert!(!task_was_stopped(MaaStatus::SUCCEEDED, || true));
+    }
+
+    #[test]
     fn only_an_empty_screen_stops_the_remaining_task_queue() {
         assert!(failure_stops_queue(
             &crate::run_diagnosis::FailureCause::ScreenEmpty
@@ -1801,6 +1817,7 @@ mod tests {
             Err("not captured in this test".to_string()),
         );
 
+        assert!(task_was_stopped(MaaStatus::CANCELLED, || false));
         match failures.into_stopped_outcome() {
             RunOutcome::Failed {
                 entry,
@@ -2435,6 +2452,7 @@ mod tests {
     fn stop_origin_phrases_only_the_manual_case_as_a_stop() {
         assert_eq!(StopOrigin::User.outcome_label(), "stopped");
         assert_eq!(StopOrigin::Fatal.outcome_label(), "aborted");
+        assert_eq!(StopOrigin::RunDurationLimit.outcome_label(), "time_limit");
         assert_eq!(StopOrigin::User.message(), "The run was stopped");
         assert!(StopOrigin::Fatal.message().contains("aborted"));
         assert!(StopOrigin::RunDurationLimit

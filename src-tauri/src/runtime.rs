@@ -1,5 +1,6 @@
 use crate::agent::AgentSession;
 use crate::domain::types::{ControllerDefinition, ResolvedTask, ResourceDefinition};
+use crate::run_diagnosis::{DiagSink, PipelineTransition};
 #[cfg(target_os = "android")]
 use jni::objects::{GlobalRef, JClass, JString};
 use maa_framework::{
@@ -1462,6 +1463,7 @@ pub enum RunOutcome {
         /// could not be interrogated.
         diagnosis: Option<String>,
         diagnostic_code: Option<&'static str>,
+        transitions: Vec<PipelineTransition>,
         /// Failure screenshot taken at the moment of the failure, or why it
         /// could not be captured. Captured there rather than at the end of the
         /// run because later tasks keep changing the picture.
@@ -1498,15 +1500,20 @@ pub fn task_failed_event(
     status: &MaaStatus,
     diagnosis: Option<&str>,
     diagnostic_code: Option<&'static str>,
+    transitions: &[PipelineTransition],
 ) -> (String, Option<Value>) {
     let message = format!("Maa task {entry} failed: {status}");
-    let data = match diagnostic_code {
+    let mut data = match diagnostic_code {
         Some(diagnostic_code) => Some(serde_json::json!({
             "diagnosis": diagnosis,
             "diagnostic": diagnostic_code,
         })),
         None => diagnosis.map(|diagnosis| serde_json::json!({ "diagnosis": diagnosis })),
     };
+    if !transitions.is_empty() {
+        data.get_or_insert_with(|| serde_json::json!({}))["pipelineTransitions"] =
+            serde_json::json!(transitions);
+    }
     (message, data)
 }
 
@@ -1544,30 +1551,14 @@ struct TaskFailure {
     status: MaaStatus,
     diagnosis: Option<String>,
     diagnostic_code: Option<&'static str>,
+    transitions: Vec<PipelineTransition>,
     screenshot: Result<PathBuf, String>,
 }
 
 impl FailureLog {
     /// Keeps only the first failure; the rest are already in the live feed.
-    fn record(
-        &mut self,
-        entry: String,
-        task_name: String,
-        status: MaaStatus,
-        diagnosis: Option<String>,
-        diagnostic_code: Option<&'static str>,
-        screenshot: Result<PathBuf, String>,
-    ) {
-        if self.first.is_none() {
-            self.first = Some(TaskFailure {
-                entry,
-                task_name,
-                status,
-                diagnosis,
-                diagnostic_code,
-                screenshot,
-            });
-        }
+    fn record(&mut self, failure: TaskFailure) {
+        self.first.get_or_insert(failure);
     }
 
     fn into_outcome(self) -> Option<RunOutcome> {
@@ -1589,6 +1580,7 @@ impl FailureLog {
             status: failure.status,
             diagnosis: failure.diagnosis,
             diagnostic_code: failure.diagnostic_code,
+            transitions: failure.transitions,
             screenshot: failure.screenshot,
             stopped,
         })
@@ -1616,6 +1608,7 @@ pub fn run_tasks(
     tasks: &[ResolvedTask],
     base_pipeline: &Value,
     logger: &crate::run_log::RunLogger,
+    diagnostics: &DiagSink,
     progress: &dyn Fn(u32, u32, &ResolvedTask),
     state_probe: &dyn Fn() -> Option<crate::run_diagnosis::TargetAppState>,
 ) -> Result<RunOutcome, RuntimeError> {
@@ -1650,6 +1643,7 @@ pub fn run_tasks(
             )
             .map_err(|error| RuntimeError::Maa(error.to_string()))?;
         let pipeline = task_pipeline(base_pipeline, Some(task));
+        diagnostics.begin_task();
         // A failure to *post* is not a task failure: the queue never started,
         // so it ends the run instead of being remembered and stepped over.
         let job = tasker
@@ -1688,14 +1682,15 @@ pub fn run_tasks(
             let screenshot =
                 crate::diagnostics::capture_failure_screenshot(logger.run_dir(), &entry)
                     .map_err(|error| error.to_string());
-            failures.record(
+            failures.record(TaskFailure {
                 entry,
                 task_name,
                 status,
                 diagnosis,
                 diagnostic_code,
+                transitions: diagnostics.recent_transitions(),
                 screenshot,
-            );
+            });
             if failure_stops_queue(&cause) {
                 break;
             }
@@ -1848,6 +1843,7 @@ mod tests {
             status: MaaStatus::FAILED,
             diagnosis: None,
             diagnostic_code: None,
+            transitions: Vec::new(),
             screenshot: Err("not captured in this test".to_string()),
             stopped: false,
         }
@@ -1861,6 +1857,7 @@ mod tests {
             status: MaaStatus::FAILED,
             diagnosis: None,
             diagnostic_code: None,
+            transitions: Vec::new(),
             screenshot: Err("not captured in this test".to_string()),
             stopped: true,
         }
@@ -1916,14 +1913,15 @@ mod tests {
     #[test]
     fn stopping_after_a_failure_still_reports_that_failure() {
         let mut failures = FailureLog::default();
-        failures.record(
-            "SellProduct".to_string(),
-            "OutpostTrading".to_string(),
-            MaaStatus::FAILED,
-            Some("no app was running on the controlled display".to_string()),
-            Some("screenEmpty"),
-            Err("not captured in this test".to_string()),
-        );
+        failures.record(TaskFailure {
+            entry: "SellProduct".to_string(),
+            task_name: "OutpostTrading".to_string(),
+            status: MaaStatus::FAILED,
+            diagnosis: Some("no app was running on the controlled display".to_string()),
+            diagnostic_code: Some("screenEmpty"),
+            transitions: Vec::new(),
+            screenshot: Err("not captured in this test".to_string()),
+        });
 
         assert!(task_was_stopped(MaaStatus::CANCELLED, || false));
         match failures.into_stopped_outcome() {
@@ -1951,23 +1949,25 @@ mod tests {
     #[test]
     fn a_failing_task_does_not_hide_later_tasks_and_the_first_failure_is_reported() {
         let mut failures = FailureLog::default();
-        failures.record(
-            "SellProduct".to_string(),
-            "OutpostTrading".to_string(),
-            MaaStatus::FAILED,
-            Some("the virtual display was lost".to_string()),
-            None,
-            Ok(PathBuf::from("screens/failure.png")),
-        );
+        failures.record(TaskFailure {
+            entry: "SellProduct".to_string(),
+            task_name: "OutpostTrading".to_string(),
+            status: MaaStatus::FAILED,
+            diagnosis: Some("the virtual display was lost".to_string()),
+            diagnostic_code: None,
+            transitions: Vec::new(),
+            screenshot: Ok(PathBuf::from("screens/failure.png")),
+        });
         // The queue kept going: a later task succeeded, then another failed.
-        failures.record(
-            "Collect".to_string(),
-            "DailyRewards".to_string(),
-            MaaStatus::FAILED,
-            Some("this diagnosis must be dropped".to_string()),
-            None,
-            Ok(PathBuf::from("screens/failure.png")),
-        );
+        failures.record(TaskFailure {
+            entry: "Collect".to_string(),
+            task_name: "DailyRewards".to_string(),
+            status: MaaStatus::FAILED,
+            diagnosis: Some("this diagnosis must be dropped".to_string()),
+            diagnostic_code: None,
+            transitions: Vec::new(),
+            screenshot: Ok(PathBuf::from("screens/failure.png")),
+        });
 
         let outcome = failures
             .into_outcome()
@@ -1981,6 +1981,7 @@ mod tests {
                 diagnostic_code,
                 screenshot,
                 stopped,
+                ..
             } => {
                 assert_eq!(entry, "SellProduct");
                 assert_eq!(task_name, "OutpostTrading");
@@ -2001,6 +2002,7 @@ mod tests {
             &MaaStatus::FAILED,
             Some("recognition matched nothing; last unmatched nodes: CandyCancel"),
             None,
+            &[],
         );
         assert_eq!(message, "Maa task StartUp failed: Failed");
         assert_eq!(
@@ -2010,8 +2012,13 @@ mod tests {
             }))
         );
 
-        let (message, data) =
-            task_failed_event("StartUp", &MaaStatus::FAILED, None, Some("screenEmpty"));
+        let (message, data) = task_failed_event(
+            "StartUp",
+            &MaaStatus::FAILED,
+            None,
+            Some("screenEmpty"),
+            &[],
+        );
         assert_eq!(message, "Maa task StartUp failed: Failed");
         assert_eq!(
             data,
@@ -2021,7 +2028,7 @@ mod tests {
             }))
         );
 
-        let (_, data) = task_failed_event("StartUp", &MaaStatus::FAILED, None, None);
+        let (_, data) = task_failed_event("StartUp", &MaaStatus::FAILED, None, None, &[]);
         assert_eq!(data, None);
     }
 

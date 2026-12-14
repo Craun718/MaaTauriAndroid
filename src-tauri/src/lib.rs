@@ -3421,8 +3421,8 @@ async fn start_run_core(
                         let _ = app.emit("run-event", &event);
                     }
                 }
-                if let Err(error) = tasker.add_context_event_sink(Box::new(run_diagnosis::DiagSink))
-                {
+                let diagnostics = run_diagnosis::DiagSink::new(runtime::maa_debug_mode());
+                if let Err(error) = tasker.add_context_event_sink(Box::new(diagnostics.clone())) {
                     if let Ok(event) = logger_for_run.append(
                         run_log::RunEventKind::Warning,
                         runtime::RunState::Running,
@@ -3480,6 +3480,7 @@ async fn start_run_core(
                         &tasks,
                         &base_pipeline,
                         &task_logger,
+                        &diagnostics,
                         &report_progress,
                         &probe_target_app_state,
                     )
@@ -3572,6 +3573,7 @@ async fn start_run_core(
                             status,
                             diagnosis,
                             diagnostic_code,
+                            transitions,
                             screenshot,
                             // Already consumed by `is_natural_end()` above: a
                             // failure the user cut short is reported exactly like
@@ -3605,6 +3607,7 @@ async fn start_run_core(
                                 &status,
                                 diagnosis.as_deref(),
                                 diagnostic_code,
+                                &transitions,
                             );
                             let telemetry_message = message.clone();
                             (

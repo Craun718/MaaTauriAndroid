@@ -66,13 +66,19 @@ from pathlib import Path
 from agent_runtime_versions import validate_runtime_metadata
 
 CORE_REPO = "Craun718/MaaAgentCoreAndroid"
-CORE_TAG = "agent-core-3.13.15-maafw6.0.0b3"
+CORE_TAG = "agent-core-3.13.15-maafw6.0.0"
 CORE_PY = "3.13.15"
 CORE_URL = "https://github.com/{repo}/releases/download/{tag}/{asset}"
 CORE_MANIFEST = "agent-core.json"
 # Keep literal release coordinates here so switching the defaults cannot carry
 # a previous release's pins forward.
 CORE_SHA256 = {
+    ("Craun718/MaaAgentCoreAndroid", "agent-core-3.13.15-maafw6.0.0", "arm64-v8a"): (
+        "fa12d9ae777de5adba7714601eec3a18269db2b896e9e21ad150e6d2825c1369"
+    ),
+    ("Craun718/MaaAgentCoreAndroid", "agent-core-3.13.15-maafw6.0.0", "x86_64"): (
+        "09aeaad82c13a0a2dbc662c3840e02010b7558e457bbf67dec183f622d2b4f83"
+    ),
     ("Craun718/MaaAgentCoreAndroid", "agent-core-3.13.15-maafw6.0.0b3", "arm64-v8a"): (
         "99079108e08160128119247c3fe8546a9a025985881aff2cc72aa1d05ac54208"
     ),

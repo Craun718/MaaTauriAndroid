@@ -14,7 +14,7 @@ class AgentRuntimeZipTest {
     val temporaryFolder = TemporaryFolder()
 
     private val abi = "arm64-v8a"
-    private val release = "v6.0.0-beta.3"
+    private val release = "v6.0.0"
 
     private fun zip(vararg extra: Pair<String, String>): File {
         val file = temporaryFolder.newFile()
@@ -29,14 +29,14 @@ class AgentRuntimeZipTest {
     }
 
     @Test
-    fun acceptsMatchingPythonBetaButRejectsOlderCoreOrWrongAbi() {
-        val valid = zip("agent-core.json" to """{"abi":"$abi","provides":{"maafw":"6.0.0b3"}}""")
+    fun acceptsMatchingPythonReleaseButRejectsBetaCoreOrWrongAbi() {
+        val valid = zip("agent-core.json" to """{"abi":"$abi","provides":{"maafw":"6.0.0"}}""")
         AgentRuntimeZip.validate(valid, abi, release, null)
-        val old = zip("agent-core.json" to """{"abi":"$abi","provides":{"maafw":"5.16.0"}}""")
+        val old = zip("agent-core.json" to """{"abi":"$abi","provides":{"maafw":"6.0.0b3"}}""")
         assertThrows(IllegalArgumentException::class.java) {
             AgentRuntimeZip.validate(old, abi, release, null)
         }
-        val wrong = zip("agent-core.json" to """{"abi":"x86_64","provides":{"maafw":"6.0.0b3"}}""")
+        val wrong = zip("agent-core.json" to """{"abi":"x86_64","provides":{"maafw":"6.0.0"}}""")
         assertThrows(IllegalArgumentException::class.java) {
             AgentRuntimeZip.validate(wrong, abi, release, null)
         }

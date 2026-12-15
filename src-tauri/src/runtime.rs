@@ -1,5 +1,7 @@
 use crate::agent::AgentSession;
-use crate::domain::types::{ControllerDefinition, ResolvedTask, ResourceDefinition};
+use crate::domain::types::{
+    ControllerDefinition, ControllerSpec, ResolvedTask, ResourceDefinition,
+};
 use crate::run_diagnosis::{DiagSink, PipelineTransition};
 #[cfg(target_os = "android")]
 use jni::objects::{GlobalRef, JClass, JString};
@@ -26,6 +28,8 @@ pub enum RuntimeError {
     OcrModelIncomplete(String),
     #[error("resource bundle {path} could not be loaded{details}")]
     ResourceBundleLoad { path: PathBuf, details: String },
+    #[error("custom controller library {path} is unavailable: {reason}")]
+    CustomControllerLibrary { path: PathBuf, reason: String },
     #[error("screen dimensions are unavailable")]
     ScreenSizeUnavailable,
     #[error("MaaFramework error: {0}")]
@@ -1211,8 +1215,7 @@ pub fn create_session(
     configure_framework_logging();
     let mut pi_environment = pi_env.cloned().unwrap_or_default();
 
-    let config = android_controller_config(display_id, force_stop)?;
-    let controller = Controller::new_android_native(&config)?;
+    let controller = create_controller(project_root, &resolved.controller, display_id, force_stop)?;
     if let Some(logger) = crate::run_log::latest_global() {
         if logger.execution_id() == execution_id {
             let _ = logger.append_to_ui(
@@ -1332,6 +1335,72 @@ pub fn create_session(
         tasker,
         agent: agent_session,
     })
+}
+
+fn create_controller(
+    project_root: &str,
+    controller: &ControllerDefinition,
+    display_id: u32,
+    force_stop: bool,
+) -> Result<Controller, RuntimeError> {
+    match &controller.spec {
+        ControllerSpec::AndroidNative => {
+            let config = android_controller_config(display_id, force_stop)?;
+            Ok(Controller::new_android_native(&config)?)
+        }
+        ControllerSpec::Custom { library, config } => {
+            let path = resolve_custom_controller_library(project_root, library)?;
+            let path_str = path.to_string_lossy();
+            // SAFETY: The caller-configured library is validated to live inside
+            // the trusted project root and must implement MaaCustomController.
+            Ok(unsafe { Controller::new_custom_from_library(&path_str, config) }?)
+        }
+    }
+}
+
+fn resolve_custom_controller_library(
+    project_root: &str,
+    library: &str,
+) -> Result<PathBuf, RuntimeError> {
+    let trimmed = library.trim();
+    let relative = Path::new(trimmed);
+    if trimmed.is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(RuntimeError::CustomControllerLibrary {
+            path: PathBuf::from(library),
+            reason: "library path must stay within the project root".to_string(),
+        });
+    }
+    let root = PathBuf::from(project_root);
+    let candidate = root.join(relative);
+    if !candidate.is_file() {
+        return Err(RuntimeError::CustomControllerLibrary {
+            path: candidate,
+            reason: "file does not exist".to_string(),
+        });
+    }
+    let canonical_root =
+        std::fs::canonicalize(&root).map_err(|error| RuntimeError::CustomControllerLibrary {
+            path: candidate.clone(),
+            reason: error.to_string(),
+        })?;
+    let canonical_candidate = std::fs::canonicalize(&candidate).map_err(|error| {
+        RuntimeError::CustomControllerLibrary {
+            path: candidate.clone(),
+            reason: error.to_string(),
+        }
+    })?;
+    if !canonical_candidate.starts_with(&canonical_root) {
+        return Err(RuntimeError::CustomControllerLibrary {
+            path: candidate,
+            reason: "library path escapes the project root".to_string(),
+        });
+    }
+    Ok(canonical_candidate)
 }
 
 fn load_resource_bundles(
@@ -2233,6 +2302,7 @@ mod tests {
             name: "ADB".to_string(),
             label: "Android".to_string(),
             controller_type: "AndroidNative".to_string(),
+            spec: Default::default(),
             raw: serde_json::json!({
                 "attach_resource_path": paths,
             }),
@@ -2626,8 +2696,37 @@ mod tests {
             name: "controller".to_string(),
             label: "Controller".to_string(),
             controller_type: "AndroidNative".to_string(),
+            spec: Default::default(),
             raw: serde_json::Value::Null,
         };
+    }
+
+    #[test]
+    fn custom_controller_library_must_exist_inside_project_root() {
+        let root = std::env::temp_dir().join(format!("mta-custom-ctrl-{}", uuid::Uuid::new_v4()));
+        let lib_dir = root.join("controllers");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let lib_file = lib_dir.join("libcustom.so");
+        std::fs::write(&lib_file, b"").unwrap();
+
+        let resolved =
+            resolve_custom_controller_library(&root.to_string_lossy(), "controllers/libcustom.so")
+                .expect("relative library inside project root should resolve");
+        assert_eq!(resolved, std::fs::canonicalize(&lib_file).unwrap());
+
+        for invalid in [
+            "",
+            "/etc/libcustom.so",
+            "../outside.so",
+            "controllers/missing.so",
+        ] {
+            assert!(
+                resolve_custom_controller_library(&root.to_string_lossy(), invalid).is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
+
+        std::fs::remove_dir_all(&root).ok();
         let _resource = ResourceDefinition {
             name: "resource".to_string(),
             label: "Resource".to_string(),

@@ -3245,21 +3245,27 @@ async fn start_run_core(
     let focus_translations = project.metadata.translations.clone();
     let agent_count = project.agents.len();
     let creation_execution_id = run_execution_id.clone();
+    let uses_android_native_display = matches!(
+        resolved.controller.spec,
+        domain::types::ControllerSpec::AndroidNative
+    );
     let controller_display_id = runtime::active_display_id();
-    if controller_display_id == 0 && !configuration.foreground_mode {
+    if uses_android_native_display && controller_display_id == 0 && !configuration.foreground_mode {
         return Err(fail_preparing(
             "The virtual display is not active".to_string(),
             "displayMissing",
         ));
     }
-    if let Err(error) = logger.append(
-        run_log::RunEventKind::Preparing,
-        runtime::RunState::Preparing,
-        format!("Controller bound to display {controller_display_id}"),
-        None,
-        None,
-    ) {
-        return Err(fail_preparing(error.to_string(), "runLog"));
+    if uses_android_native_display {
+        if let Err(error) = logger.append(
+            run_log::RunEventKind::Preparing,
+            runtime::RunState::Preparing,
+            format!("Controller bound to display {controller_display_id}"),
+            None,
+            None,
+        ) {
+            return Err(fail_preparing(error.to_string(), "runLog"));
+        }
     }
     let resolved_for_run = resolved.clone();
     let base_pipeline = resolved.base_pipeline.clone();
@@ -3372,14 +3378,16 @@ async fn start_run_core(
         }
         // Pre-tasks can intentionally stop or launch the target app. Begin
         // health probing only after they finish, retaining the total time limit.
-        let _supervisor = run_supervisor::SupervisorGuard::start(
-            &app,
-            logger_for_run.clone(),
-            sessions.clone(),
-            &run_execution_id,
-            controller_display_id,
-            max_run_duration.map(|limit| limit.saturating_sub(preparation_started.elapsed())),
-        );
+        let _supervisor = uses_android_native_display.then(|| {
+            run_supervisor::SupervisorGuard::start(
+                &app,
+                logger_for_run.clone(),
+                sessions.clone(),
+                &run_execution_id,
+                controller_display_id,
+                max_run_duration.map(|limit| limit.saturating_sub(preparation_started.elapsed())),
+            )
+        });
         let creation = tokio::task::spawn_blocking(move || {
             let agent = agent::prepare_android(agent_count)
                 .map_err(|error| crate::runtime::RuntimeError::Maa(error.to_string()))?;
@@ -4707,6 +4715,7 @@ mod tests {
             name: "Android".to_string(),
             label: "Android".to_string(),
             controller_type: "adb".to_string(),
+            spec: Default::default(),
             raw: serde_json::Value::Null,
         }];
         project.resources = vec![ResourceDefinition {

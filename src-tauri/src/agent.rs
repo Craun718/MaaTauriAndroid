@@ -941,6 +941,7 @@ mod tests {
                 name: "ADB".to_string(),
                 label: "Android".to_string(),
                 controller_type: "AndroidNative".to_string(),
+                spec: Default::default(),
                 raw: serde_json::json!({
                     "name": "ADB",
                     "label": "$controller",

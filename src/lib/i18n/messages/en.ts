@@ -447,6 +447,7 @@ export const en = {
   runHistoryDuration: "Duration",
   runHistoryEndedAt: "Ended at",
   runHistoryEventDetails: "Event details",
+  runHistoryPipelineTransitions: "Recent node transitions",
   runHistoryOutcomeCompleted: "Completed",
   runHistoryOutcomeCancelled: "Stopped",
   runHistoryOutcomeFailed: "Failed",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractPipelineTransitions,
   formatBytes,
   formatDuration,
   runDurationMs,
@@ -151,6 +152,51 @@ describe("runHistoryDateGroups", () => {
     expect(groups[0].dateKey).toBe("");
     expect(groups[0].label).toBe("—");
     expect(groups[0].entries[0].executionId).toBe("run-1");
+  });
+});
+
+describe("extractPipelineTransitions", () => {
+  it("parses valid transition records and skips malformed entries", () => {
+    expect(extractPipelineTransitions(undefined)).toEqual([]);
+    expect(extractPipelineTransitions({ pipelineTransitions: "bad" })).toEqual(
+      [],
+    );
+    expect(
+      extractPipelineTransitions({
+        pipelineTransitions: [
+          null,
+          { taskId: 10, from: "A", to: 123, reason: "next" },
+          {
+            taskId: 11,
+            parentTaskId: 10,
+            from: "Start",
+            to: "Battle",
+            reason: "next",
+          },
+          {
+            taskId: 12,
+            parentTaskId: null,
+            from: "Battle",
+            to: "Timeout",
+            reason: "on_error",
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        taskId: 11,
+        parentTaskId: 10,
+        from: "Start",
+        to: "Battle",
+        reason: "next",
+      },
+      {
+        taskId: 12,
+        from: "Battle",
+        to: "Timeout",
+        reason: "on_error",
+      },
+    ]);
   });
 });
 

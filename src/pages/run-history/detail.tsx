@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 import { RichDescription } from "../../components/RichDescription";
 import { formatDateTime } from "../../components/ScheduleEntryCard";
 import { readRunHistory } from "../../lib/api";
@@ -275,7 +275,7 @@ function EventDetails({
 }: {
   data?: Record<string, unknown>;
   title: string;
-}) {
+}): ReactElement {
   const transitions = extractPipelineTransitions(data);
   const seen = new Map<string, number>();
   return (
@@ -297,7 +297,7 @@ function EventDetails({
                     {step.from} → {step.to}
                   </span>
                   <span>({step.reason})</span>
-                  {step.parentTaskId != null ? (
+                  {step.parentTaskId != null && step.parentTaskId !== 0 ? (
                     <span>
                       #{step.parentTaskId}→#{step.taskId}
                     </span>

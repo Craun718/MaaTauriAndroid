@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import {
+  getEnabledPrivilegedBackends,
   getPrivilegedStatus,
   openShizuku,
   requestPrivilegedAccess,
@@ -20,6 +21,11 @@ import { useNotificationStore } from "../../store/notificationStore";
 import { Select } from "../ui/Select";
 
 type PrivilegeAction = "request" | "openShizuku" | "switch";
+
+const backendLabels: Record<PrivilegedBackend, MessageKey> = {
+  shizuku: "backendShizuku",
+  root: "backendRoot",
+};
 
 const statusCopy: Record<
   PrivilegedStatus["status"],
@@ -90,6 +96,9 @@ export function PrivilegeStatusCard({
   const { t, language } = useTranslation();
   const notify = useNotificationStore((state) => state.notify);
   const backendLabelId = useId();
+  const [enabledBackends, setEnabledBackends] = useState<PrivilegedBackend[]>(
+    [],
+  );
   const [status, setStatus] = useState<PrivilegedStatus>();
   const [statusError, setStatusError] = useState<string>();
   const [refreshing, setRefreshing] = useState(true);
@@ -101,7 +110,16 @@ export function PrivilegeStatusCard({
       setRefreshing(true);
     }
     try {
-      setStatus(await getPrivilegedStatus());
+      if (trackActivity) {
+        const [backends, nextStatus] = await Promise.all([
+          getEnabledPrivilegedBackends(),
+          getPrivilegedStatus(),
+        ]);
+        setEnabledBackends(backends);
+        setStatus(nextStatus);
+      } else {
+        setStatus(await getPrivilegedStatus());
+      }
       setStatusError(undefined);
     } catch (error) {
       setStatusError(error instanceof Error ? error.message : String(error));
@@ -116,14 +134,15 @@ export function PrivilegeStatusCard({
     void refreshStatus();
   }, [refreshStatus]);
 
+  const isStarting = status?.status === "starting";
   useEffect(() => {
-    if (status?.status !== "starting") return;
+    if (!isStarting || pendingAction) return;
 
     const pollId = window.setInterval(() => {
       void refreshStatus(false);
     }, STATUS_POLL_INTERVAL_MS);
     return () => window.clearInterval(pollId);
-  }, [refreshStatus, status]);
+  }, [isStarting, pendingAction, refreshStatus]);
 
   useEffect(() => {
     function refreshOnFocus() {
@@ -165,10 +184,18 @@ export function PrivilegeStatusCard({
     }
   }
 
-  const selectedBackend = backendOverride ?? status?.backend ?? "shizuku";
+  const backend = backendOverride ?? status?.backend;
+  const selectedBackend =
+    backend && enabledBackends.includes(backend) ? backend : undefined;
 
   async function switchBackend(backend: PrivilegedBackend) {
-    if (pendingAction || backend === selectedBackend) return;
+    if (
+      pendingAction ||
+      backend === selectedBackend ||
+      !enabledBackends.includes(backend)
+    ) {
+      return;
+    }
     setPendingAction("switch");
     setBackendOverride(backend);
     setStatusError(undefined);
@@ -189,14 +216,15 @@ export function PrivilegeStatusCard({
     }
   }
 
-  const copy = status
-    ? {
-        ...statusCopy[status.status],
-        ...(selectedBackend === "root"
-          ? rootStatusCopy[status.status]
-          : undefined),
-      }
-    : undefined;
+  const copy =
+    status && status.backend === selectedBackend
+      ? {
+          ...statusCopy[status.status],
+          ...(selectedBackend === "root"
+            ? rootStatusCopy[status.status]
+            : undefined),
+        }
+      : undefined;
 
   return (
     <section
@@ -230,48 +258,54 @@ export function PrivilegeStatusCard({
         </button>
       </div>
 
-      <div className="space-y-1.5">
-        <p id={backendLabelId} className="text-sm font-medium">
-          {t("privilegedBackend")}
-        </p>
-        <Select
-          labelledBy={backendLabelId}
-          compact
-          disabled={pendingAction !== undefined || refreshing}
-          value={selectedBackend}
-          items={[
-            { value: "shizuku", label: t("backendShizuku") },
-            { value: "root", label: t("backendRoot") },
-          ]}
-          onValueChange={(value) =>
-            void switchBackend(value as PrivilegedBackend)
-          }
-        />
-      </div>
+      {selectedBackend && enabledBackends.length > 1 && (
+        <div className="space-y-1.5">
+          <p id={backendLabelId} className="text-sm font-medium">
+            {t("privilegedBackend")}
+          </p>
+          <Select
+            labelledBy={backendLabelId}
+            compact
+            disabled={pendingAction !== undefined || refreshing}
+            value={selectedBackend}
+            items={enabledBackends.map((value) => ({
+              value,
+              label: t(backendLabels[value]),
+            }))}
+            onValueChange={(value) =>
+              void switchBackend(value as PrivilegedBackend)
+            }
+          />
+        </div>
+      )}
 
-      <div className="flex items-center justify-between gap-3">
-        <span className="font-medium">
-          {selectedBackend === "root" ? t("backendRoot") : t("backendShizuku")}
-        </span>
-        <span
-          className={`flex flex-none items-center gap-2 rounded-md border text-xs font-medium ${
-            compact ? "h-7 px-2" : "h-8 px-2.5"
-          } ${copy?.chip ?? "border-line bg-surface-muted text-ink-muted"}`}
-        >
-          {copy ? (
-            <span className={`h-2 w-2 rounded-full ${copy.dot}`} />
-          ) : (
-            <LoaderCircle size="0.75rem" className="animate-spin" />
-          )}
-          {copy ? t(copy.label) : t("checking")}
-        </span>
-      </div>
+      {(selectedBackend || !statusError) && (
+        <div className="flex items-center justify-between gap-3">
+          <span className="font-medium">
+            {t(
+              selectedBackend
+                ? backendLabels[selectedBackend]
+                : "privilegedBackend",
+            )}
+          </span>
+          <span
+            className={`flex flex-none items-center gap-2 rounded-md border text-xs font-medium ${
+              compact ? "h-7 px-2" : "h-8 px-2.5"
+            } ${copy?.chip ?? "border-line bg-surface-muted text-ink-muted"}`}
+          >
+            {copy ? (
+              <span className={`h-2 w-2 rounded-full ${copy.dot}`} />
+            ) : (
+              <LoaderCircle size="0.75rem" className="animate-spin" />
+            )}
+            {copy ? t(copy.label) : t("checking")}
+          </span>
+        </div>
+      )}
 
-      <p className="text-sm text-ink-muted">
-        {copy ? t(copy.description) : t("checking")}
-      </p>
+      {copy && <p className="text-sm text-ink-muted">{t(copy.description)}</p>}
 
-      {status?.status === "error" && (
+      {copy && status?.status === "error" && (
         <p className="break-all text-xs text-ink-muted">{status.message}</p>
       )}
 
@@ -293,23 +327,25 @@ export function PrivilegeStatusCard({
         </button>
       )}
 
-      <button
-        type="button"
-        onClick={() => void runPrivilegeAction("request")}
-        disabled={pendingAction !== undefined || refreshing}
-        className={`flex w-full items-center justify-center gap-2 rounded-md border border-accent font-medium text-accent disabled:opacity-50 ${
-          compact ? "h-8" : "h-9"
-        }`}
-      >
-        {pendingAction === "request" ? (
-          <LoaderCircle size="0.875rem" className="animate-spin" />
-        ) : (
-          <KeyRound size="0.875rem" />
-        )}
-        {selectedBackend === "root"
-          ? t("requestRootAccess")
-          : t("requestPermission")}
-      </button>
+      {selectedBackend && (
+        <button
+          type="button"
+          onClick={() => void runPrivilegeAction("request")}
+          disabled={pendingAction !== undefined || refreshing}
+          className={`flex w-full items-center justify-center gap-2 rounded-md border border-accent font-medium text-accent disabled:opacity-50 ${
+            compact ? "h-8" : "h-9"
+          }`}
+        >
+          {pendingAction === "request" ? (
+            <LoaderCircle size="0.875rem" className="animate-spin" />
+          ) : (
+            <KeyRound size="0.875rem" />
+          )}
+          {selectedBackend === "root"
+            ? t("requestRootAccess")
+            : t("requestPermission")}
+        </button>
+      )}
 
       {statusError && (
         <p className="flex items-start gap-2 break-all text-sm text-red-600 dark:text-red-300">

@@ -39,12 +39,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.lang.ref.WeakReference
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONObject
 import androidx.core.content.FileProvider
 import top.natsuu.mta.pip.PreviewRouter
 import top.natsuu.mta.overlay.RunOverlayController
 import top.natsuu.mta.control.ControlHost
 import top.natsuu.mta.control.ControlServiceClient
+import top.natsuu.mta.control.PrivilegedBackends
 import top.natsuu.mta.control.ThreadDump
 
 object RuntimeBridge {
@@ -116,6 +118,7 @@ object RuntimeBridge {
     @JvmStatic
     fun attachContext(context: Context) {
         agentContext = context.applicationContext
+        setPrivilegedBackend(PrivilegedBackends.readSelection(context))
         physicalScreenWidth = context.resources.displayMetrics.widthPixels
         physicalScreenHeight = context.resources.displayMetrics.heightPixels
     }
@@ -745,8 +748,13 @@ object RuntimeBridge {
     @JvmStatic
     fun getSelectedPrivilegedBackend(): String {
         return controlClient?.getSelectedPrivilegedBackend()
-            ?: ControlServiceClient.BACKEND_SHIZUKU
+            ?: agentContext?.let { PrivilegedBackends.readSelection(it) }
+            ?: PrivilegedBackends.packaged.resolve(null)
     }
+
+    @JvmStatic
+    fun getEnabledPrivilegedBackends(): String =
+        JSONArray(PrivilegedBackends.packaged.enabled).toString()
 
     @JvmStatic
     fun switchPrivilegedBackend(backend: String): Boolean {
@@ -763,6 +771,7 @@ object RuntimeBridge {
 
     @JvmStatic
     fun openShizuku(): Boolean {
+        if (ControlServiceClient.BACKEND_SHIZUKU !in PrivilegedBackends.packaged.enabled) return false
         val context = agentContext ?: return false
         context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)?.let { intent ->
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

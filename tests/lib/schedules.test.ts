@@ -4,6 +4,7 @@ import {
   dateTimePartsToEpochMs,
   daysInMonth,
   epochMsToDateTimeParts,
+  scheduleHealthIssueKey,
   scheduleHealthIssues,
   scheduleRuleErrors,
   scheduleTriggerResultKey,
@@ -11,6 +12,7 @@ import {
 import type { ScheduleHealth, ScheduleRule } from "../../src/lib/types";
 
 const HEALTHY: ScheduleHealth = {
+  backend: "shizuku",
   backendAvailable: true,
   backendGranted: true,
   batteryWhitelisted: true,
@@ -110,6 +112,30 @@ describe("schedule rules", () => {
     expect(scheduleHealthIssues({ ...HEALTHY, backendGranted: false })).toEqual(
       ["backendNotGranted"],
     );
+  });
+
+  it("reports missing Root access without asking the user to start Shizuku", () => {
+    const health: ScheduleHealth = {
+      ...HEALTHY,
+      backend: "root",
+      backendAvailable: false,
+      backendGranted: false,
+    };
+
+    expect(scheduleHealthIssues(health)).toEqual(["rootNotGranted"]);
+    expect(scheduleHealthIssues({ ...health, backendAvailable: true })).toEqual(
+      ["rootNotGranted"],
+    );
+    expect(scheduleHealthIssueKey("rootNotGranted")).toBe(
+      "scheduleHealthRootNotGranted",
+    );
+    expect(
+      scheduleHealthIssues({
+        ...health,
+        backendAvailable: true,
+        backendGranted: true,
+      }),
+    ).toEqual([]);
   });
 
   it("reports each failing environment check once, in order", () => {

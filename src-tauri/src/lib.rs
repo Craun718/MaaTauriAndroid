@@ -1623,9 +1623,36 @@ fn get_privileged_backend() -> Result<PrivilegedBackend, AppError> {
 }
 
 #[tauri::command]
+fn get_enabled_privileged_backends() -> Result<Vec<PrivilegedBackend>, AppError> {
+    #[cfg(target_os = "android")]
+    {
+        let json = call_runtime_bridge_optional_string("getEnabledPrivilegedBackends")?
+            .ok_or_else(|| {
+                AppError::Message("The enabled privileged backends are unavailable".into())
+            })?;
+        let backends: Vec<PrivilegedBackend> =
+            serde_json::from_str(&json).map_err(|error| AppError::Message(error.to_string()))?;
+        if backends.is_empty() {
+            return Err(AppError::Message("No privileged backend is enabled".into()));
+        }
+        Ok(backends)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(vec![PrivilegedBackend::Shizuku, PrivilegedBackend::Root])
+    }
+}
+
+#[tauri::command]
 fn set_privileged_backend(backend: PrivilegedBackend) -> Result<(), AppError> {
     #[cfg(target_os = "android")]
     {
+        if !get_enabled_privileged_backends()?.contains(&backend) {
+            return Err(AppError::Message(format!(
+                "The {} backend is disabled in this APK",
+                backend.as_str()
+            )));
+        }
         if call_runtime_bridge_string_with_string("switchPrivilegedBackend", backend.as_str())? {
             runtime::set_privileged_backend(backend.as_str());
             Ok(())
@@ -1654,9 +1681,13 @@ fn request_privileged_access() -> Result<(), AppError> {
         if call_runtime_bridge_boolean("requestPrivilegedAccess")? {
             Ok(())
         } else {
-            Err(AppError::Message(
-                "The Shizuku permission request failed, was denied, or timed out".to_string(),
-            ))
+            let backend = PrivilegedBackend::parse(runtime::privileged_backend());
+            Err(AppError::Message(match backend {
+                PrivilegedBackend::Root => "Root access was denied or timed out".to_string(),
+                PrivilegedBackend::Shizuku => {
+                    "The Shizuku permission request failed, was denied, or timed out".to_string()
+                }
+            }))
         }
     }
 
@@ -2365,6 +2396,7 @@ fn get_schedule_status(state: State<'_, AppState>) -> Result<schedule::ScheduleS
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScheduleHealth {
+    backend: PrivilegedBackend,
     backend_available: bool,
     backend_granted: bool,
     battery_whitelisted: bool,
@@ -2381,11 +2413,9 @@ fn schedule_health() -> Result<ScheduleHealth, AppError> {
     #[cfg(target_os = "android")]
     {
         let (state, _) = runtime::control_state();
-        // State 1 is "the backend is not there at all": Shizuku is not running,
-        // or root access was never granted. Every other non-connected state is a
-        // reachable backend missing its grant (or one still coming up), which the
-        // user fixes by authorizing instead of starting the service.
+        let backend = PrivilegedBackend::parse(runtime::privileged_backend());
         Ok(ScheduleHealth {
+            backend,
             backend_available: state != 1,
             backend_granted: state == 3,
             battery_whitelisted: call_runtime_bridge_boolean("isBatteryOptimizationIgnored")?,
@@ -6073,6 +6103,7 @@ pub fn run() {
             reset_task_parameters,
             privileged_status,
             get_privileged_backend,
+            get_enabled_privileged_backends,
             set_privileged_backend,
             request_privileged_access,
             open_shizuku,

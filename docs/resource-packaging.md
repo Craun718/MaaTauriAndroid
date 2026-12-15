@@ -49,10 +49,18 @@ pi_assets = "/path/to/your-pi"
 
 resource_id = "yourpi"   # 拼成 top.natsuu.mta.yourpi
 app_name = "Your PI"
+# enable_root = true
+# enable_shizuku = true
 # mirrorchyan_rid = "your-mirrorchyan-id"  # 可选；不写则用 interface.json 的值
 ```
 
 `resource_id` 只收小写字母、数字、下划线，且不能以数字开头；省略时是 `fixture`。可选的 `app_name` 设置 Android 桌面图标名称和 Activity 标题；省略时构建使用 `MaaTauriAndroid`。
+
+顶层布尔值 `enable_root` 和 `enable_shizuku` 控制 APK 可使用的提权后端。两项分别默认 `true`，未使用 profile 的构建也启用两种后端。仅需 Root 时设置 `enable_shizuku = false`，仅需 Shizuku 时设置 `enable_root = false`。非布尔值或两项同时为 `false` 会中止 Gradle 构建。
+
+首页在两种模式均启用时提供选择器，单开时直接显示该模式的状态和授权操作。覆盖安装后，如果旧偏好指向已禁用的模式，应用会使用唯一启用的模式并保留旧偏好。Root 仍需用户手动发起授权。各资源 APK 可继续复用同一份前端产物，原生服务和打包依赖仍随 APK 提供。
+
+验收时用相同的 application ID 和签名分别打双开、仅 Root、仅 Shizuku 三个包。先在双开包中保存一种模式，再覆盖安装只启用另一种模式的包，检查首页状态和授权入口。仅 Root 包还需确认启动时没有自动弹出 su 授权框，且可从计划任务页申请权限。覆盖装回双开包后，应恢复之前保存的模式。交换两种模式再验一遍。
 
 可选的 `virtual_display_orientation` 设置任务开始前创建的虚拟屏方向，只接受 `"landscape"` 或 `"portrait"`；竖屏会创建 `720x1280`，横屏保持 `1280x720`。省略时默认横屏。值不合法会让构建直接失败，因为虚拟屏不能在 MaaFW 已经缓存 display ID 后再改方向。`maa_dir` 缺省为 `vendor/maa/android`，它是打包进 `jniLibs` 的 MaaFramework 库目录。
 

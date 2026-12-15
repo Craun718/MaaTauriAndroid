@@ -9,6 +9,12 @@ export async function getPrivilegedBackend() {
   return invoke<PrivilegedBackend>("get_privileged_backend");
 }
 
+export async function getEnabledPrivilegedBackends(): Promise<
+  PrivilegedBackend[]
+> {
+  return invoke<PrivilegedBackend[]>("get_enabled_privileged_backends");
+}
+
 export async function setPrivilegedBackend(backend: PrivilegedBackend) {
   return invoke<void>("set_privileged_backend", { backend });
 }

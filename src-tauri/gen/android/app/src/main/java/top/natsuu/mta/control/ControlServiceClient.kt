@@ -51,7 +51,7 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
     private val connectionGeneration = AtomicLong()
     private var boundConnectionGeneration = -1L
     @Volatile
-    private var selectedBackend = readSelectedBackend()
+    private var selectedBackend = PrivilegedBackends.readSelection(context)
 
     @Volatile
     private var activeRootToken: String? = null
@@ -87,10 +87,12 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
     }
 
     init {
-        Shizuku.addBinderReceivedListenerSticky(
-            binderReceivedListener,
-            mainHandler,
-        )
+        if (BACKEND_SHIZUKU in PrivilegedBackends.packaged.enabled) {
+            Shizuku.addBinderReceivedListenerSticky(
+                binderReceivedListener,
+                mainHandler,
+            )
+        }
     }
 
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -144,8 +146,8 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
         requestShizukuAccess(onResult)
     }
 
-    fun switchPrivilegedBackend(backend: String): Boolean {
-        val target = if (backend == BACKEND_ROOT) BACKEND_ROOT else BACKEND_SHIZUKU
+    fun switchPrivilegedBackend(target: String): Boolean {
+        if (target !in PrivilegedBackends.packaged.enabled) return false
         if (target == selectedBackend && ControlHost.current() != null) {
             return true
         }
@@ -172,7 +174,8 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
             selectedBackend = previousBackend
             return false
         }
-        persistSelectedBackend(target)
+        // Reconnecting to a fallback must preserve the preference from the dual-mode APK.
+        if (target != previousBackend) PrivilegedBackends.saveSelection(context, target)
         return true
     }
 
@@ -191,7 +194,9 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
         completePermissionRequest(false)
         completeRootConnectionRequest(false)
         ControlHost.detach()
-        Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        if (BACKEND_SHIZUKU in PrivilegedBackends.packaged.enabled) {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        }
         rootExecutor.shutdown()
     }
 
@@ -740,26 +745,6 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
     private fun isDebuggable(): Boolean =
         (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
-    private fun readSelectedBackend(): String {
-        val preferences =
-            context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-        return if (
-            preferences.getString(PREFERENCES_KEY, BACKEND_SHIZUKU) == BACKEND_ROOT
-        ) {
-            BACKEND_ROOT
-        } else {
-            BACKEND_SHIZUKU
-        }
-    }
-
-    private fun persistSelectedBackend(backend: String) {
-        selectedBackend = backend
-        context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(PREFERENCES_KEY, backend)
-            .apply()
-    }
-
     private fun shellQuote(value: String): String =
         "'${value.replace("'", "'\"'\"'")}'"
 
@@ -770,9 +755,6 @@ class ControlServiceClient(private val context: Context) : ServiceConnection {
         private const val ROOT_CONNECT_TIMEOUT_MS = 15_000L
         private const val SWITCH_TIMEOUT_MS = 18_000L
         private const val SERVICE_LOSS_SETTLE_MS = 500L
-        private const val PREFERENCES_NAME = "privileged_backend"
-        private const val PREFERENCES_KEY = "backend"
-
         const val BACKEND_SHIZUKU = "shizuku"
         const val BACKEND_ROOT = "root"
         const val STATE_SHIZUKU_UNAVAILABLE = 1

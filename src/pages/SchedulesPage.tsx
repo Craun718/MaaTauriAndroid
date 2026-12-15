@@ -196,6 +196,7 @@ export function SchedulesPage() {
           await openShizuku();
           break;
         case "backendNotGranted":
+        case "rootNotGranted":
           await requestPrivilegedAccess();
           break;
         case "battery":
@@ -256,7 +257,11 @@ export function SchedulesPage() {
                   onClick={() => void fixHealthIssue(issue)}
                   className="flex h-8 flex-none items-center rounded-md border border-line bg-raised px-2.5 text-sm font-medium transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                 >
-                  {t("scheduleHealthFix")}
+                  {t(
+                    issue === "rootNotGranted"
+                      ? "requestRootAccess"
+                      : "scheduleHealthFix",
+                  )}
                 </button>
               </li>
             ))}

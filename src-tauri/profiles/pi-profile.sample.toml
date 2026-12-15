@@ -42,6 +42,11 @@ mirrorchyan_rid = "yourpi"
 # 可选的 Android 桌面图标名称和 Activity 标题。
 app_name = "Your PI"
 
+# Optional. Each defaults to true. Keep at least one control mode enabled.
+# 可选，两项分别默认为 true，至少保留一种控制模式。
+# enable_root = true
+# enable_shizuku = true
+
 # Optional virtual display orientation: "landscape" or "portrait".
 # Omit it to keep the 1280x720 landscape virtual display.
 # 可选的虚拟屏方向："landscape" 或 "portrait"。省略时保持 1280x720 横屏。

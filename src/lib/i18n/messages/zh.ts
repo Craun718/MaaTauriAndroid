@@ -448,6 +448,7 @@ export const zh: Record<MessageKey, string> = {
   scheduleHealthFix: "去修复",
   scheduleHealthBackendDown: "提权后端未运行",
   scheduleHealthBackendNotGranted: "提权后端未授权",
+  scheduleHealthRootNotGranted: "尚未授予 Root 权限",
   scheduleHealthBattery: "未忽略电池优化",
   scheduleHealthExactAlarm: "未允许精确闹钟",
   scheduleHealthNotification: "通知权限未开启",
@@ -508,7 +509,7 @@ export const zh: Record<MessageKey, string> = {
     "这里可以查看应用、框架和资源版本。更新后遇到问题时，反馈中请附上这些版本信息。",
   guidePrivilegeTitle: "授权控制单元",
   guidePrivilegeBody:
-    "任务需要 Root 或 Shizuku 权限。先选择后端并发起授权，等这里显示已授权后再开始运行。",
+    "如果同时提供 Root 和 Shizuku，请先选择一种模式。为这里显示的模式申请权限，等显示已授权后再开始运行。",
   guideTasksTabTitle: "打开任务标签",
   guideTasksTabBody:
     "点按底部导航栏切换到“任务”。接下来的步骤介绍资源、任务方案和运行控制。",

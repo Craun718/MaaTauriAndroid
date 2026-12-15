@@ -46,11 +46,61 @@ class PiProfileReaderTest {
         assertEquals(assetsDirectory.canonicalPath, result.assets)
         assertEquals("game", result.resourceId)
         assertEquals("Game", result.appName)
+        assertTrue(result.enableRoot)
+        assertTrue(result.enableShizuku)
         assertEquals("../vendor/maa/android", result.maaDir)
         val agent = requireNotNull(result.agent)
         assertEquals(20_000L, agent.timeoutMs)
         assertEquals(bundle.canonicalFile, agent.runtimes.single().bundle)
         assertEquals("PYTHONHOME={bundle}/python", agent.runtimes.single().env.entries.single().toString())
+    }
+
+    @Test
+    fun readsExplicitPrivilegedBackendFlags() {
+        val profile = temporaryFolder.newFile("backends.toml")
+        for ((root, shizuku) in listOf(true to true, true to false, false to true)) {
+            profile.writeText(
+                """
+                pi_assets = "."
+                enable_root = $root
+                enable_shizuku = $shizuku
+                """.trimIndent(),
+            )
+
+            val result = PiProfileReader.read(profile)
+            assertEquals(root, result.enableRoot)
+            assertEquals(shizuku, result.enableShizuku)
+        }
+    }
+
+    @Test
+    fun rejectsDisablingBothPrivilegedBackends() {
+        val profile = temporaryFolder.newFile("disabled.toml")
+        profile.writeText(
+            """
+            pi_assets = "."
+            enable_root = false
+            enable_shizuku = false
+            """.trimIndent(),
+        )
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            PiProfileReader.read(profile)
+        }
+        assertTrue(error.message.orEmpty().contains("enable_root or enable_shizuku must be enabled"))
+    }
+
+    @Test
+    fun rejectsNonBooleanPrivilegedBackendFlags() {
+        val profile = temporaryFolder.newFile("invalid.toml")
+        for ((key, value) in listOf("enable_root" to "\"false\"", "enable_shizuku" to "1")) {
+            profile.writeText("pi_assets = \".\"\n$key = $value\n")
+
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                PiProfileReader.read(profile)
+            }
+            assertTrue(error.message.orEmpty().contains("$key must be a boolean"))
+        }
     }
 
     @Test

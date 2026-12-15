@@ -291,6 +291,8 @@ extensions.configure<ApplicationExtension> {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = maaTauriAndroidVersionName
+        buildConfigField("boolean", "ENABLE_ROOT", (piProfile?.enableRoot ?: true).toString())
+        buildConfigField("boolean", "ENABLE_SHIZUKU", (piProfile?.enableShizuku ?: true).toString())
         buildConfigField(
             "String",
             "VIRTUAL_DISPLAY_ORIENTATION",

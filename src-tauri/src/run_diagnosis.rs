@@ -31,10 +31,10 @@
 //! probe that produces the JSON lives in `lib.rs`.
 
 use maa_framework::event_sink::EventSink;
-use maa_framework::notification::MaaEvent;
-use serde::Deserialize;
+use maa_framework::notification::{MaaEvent, NodeTransitionDetail};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Snapshot of the controlled display reported by the privileged service's
 /// `targetAppState(displayId)`. Every field tolerates absence so a partial
@@ -256,13 +256,80 @@ pub fn reset_misses() {
     record_progress();
 }
 
-/// Event sink watching recognition outcomes on behalf of the miss trail.
-/// Registered next to the focus sink on each run's tasker.
-pub struct DiagSink;
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineTransition {
+    task_id: i64,
+    parent_task_id: Option<i64>,
+    from: String,
+    to: String,
+    reason: String,
+}
+
+/// Watches recognition outcomes and shares a debug trace with the run worker.
+#[derive(Clone)]
+pub struct DiagSink {
+    transitions: Option<Arc<Mutex<VecDeque<PipelineTransition>>>>,
+}
+
+impl DiagSink {
+    const TRANSITION_LIMIT: usize = 16;
+
+    pub fn new(debug: bool) -> Self {
+        Self {
+            transitions: debug
+                .then(|| Arc::new(Mutex::new(VecDeque::with_capacity(Self::TRANSITION_LIMIT)))),
+        }
+    }
+
+    /// The worker submits one root task at a time. Child tasks keep their own
+    /// IDs in that root task's trace.
+    pub fn begin_task(&self) {
+        if let Some(transitions) = &self.transitions {
+            transitions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+    }
+
+    pub fn recent_transitions(&self) -> Vec<PipelineTransition> {
+        self.transitions
+            .as_ref()
+            .map_or_else(Vec::new, |transitions| {
+                transitions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .cloned()
+                    .collect()
+            })
+    }
+
+    fn record_transition(&self, detail: &NodeTransitionDetail) {
+        let Some(transitions) = &self.transitions else {
+            return;
+        };
+        let mut transitions = transitions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if transitions.len() == Self::TRANSITION_LIMIT {
+            transitions.pop_front();
+        }
+        transitions.push_back(PipelineTransition {
+            task_id: detail.task_id,
+            parent_task_id: detail.parent_task_id,
+            from: detail.from.clone(),
+            to: detail.to.clone(),
+            reason: detail.reason.clone(),
+        });
+    }
+}
 
 impl EventSink for DiagSink {
     fn on_event(&self, _handle: maa_framework::common::MaaId, event: &MaaEvent) {
         match event {
+            MaaEvent::NodeTransition(detail) => self.record_transition(detail),
             MaaEvent::NodeRecognitionFailed(detail) => record_miss(&detail.name),
             MaaEvent::NodeRecognitionSucceeded(_)
             | MaaEvent::NodePipelineNodeSucceeded(_)
@@ -277,6 +344,74 @@ impl EventSink for DiagSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn transition(task_id: i64, parent_task_id: i64, to: &str) -> MaaEvent {
+        MaaEvent::from_json(
+            "Node.Transition",
+            &json!({
+                "task_id": task_id, "parent_task_id": parent_task_id,
+                "from_node_id": 1, "to_node_id": 2,
+                "from": "previous", "to": to, "reason": "next",
+            })
+            .to_string(),
+        )
+    }
+
+    #[test]
+    fn debug_trace_keeps_the_latest_transitions_from_the_current_root_task() {
+        let worker = DiagSink::new(true);
+        let sink = worker.clone();
+        for step in 0..17 {
+            sink.on_event(0, &transition(10, 0, &format!("node-{step}")));
+        }
+        sink.on_event(0, &transition(11, 10, "child"));
+
+        let trace = worker.recent_transitions();
+        assert_eq!(trace.len(), 16);
+        assert_eq!(trace[0].to, "node-2");
+        let child = trace.last().unwrap();
+        assert_eq!(child.to, "child");
+        assert_eq!(child.task_id, 11);
+        assert_eq!(child.parent_task_id, Some(10));
+
+        assert!(DiagSink::new(true).recent_transitions().is_empty());
+        worker.begin_task();
+        sink.on_event(0, &transition(12, 0, "next-root"));
+        let trace = worker.recent_transitions();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0].task_id, 12);
+    }
+
+    #[test]
+    fn normal_runs_do_not_record_transitions() {
+        let sink = DiagSink::new(false);
+        sink.on_event(0, &transition(10, 0, "next"));
+        assert!(sink.recent_transitions().is_empty());
+    }
+
+    #[test]
+    fn failure_event_contains_only_the_transition_identifiers_nodes_and_reason() {
+        let sink = DiagSink::new(true);
+        sink.on_event(0, &transition(11, 10, "child"));
+        let transitions = sink.recent_transitions();
+        let (_, data) = crate::runtime::task_failed_event(
+            "entry",
+            &maa_framework::MaaStatus::FAILED,
+            None,
+            None,
+            &transitions,
+        );
+        assert_eq!(
+            data,
+            Some(json!({
+                "pipelineTransitions": [{
+                    "taskId": 11, "parentTaskId": 10, "from": "previous",
+                    "to": "child", "reason": "next",
+                }],
+            }))
+        );
+    }
 
     fn state(json: &str) -> TargetAppState {
         serde_json::from_str(json).expect("snapshot should parse")

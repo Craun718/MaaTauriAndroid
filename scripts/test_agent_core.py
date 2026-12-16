@@ -137,19 +137,29 @@ class RuntimeVersionTests(unittest.TestCase):
         })
         validate_runtime_zip(self.path, "arm64-v8a", "v6.0.0-beta.3")
 
+    def test_formal_release_matches_native_pin(self) -> None:
+        """The official Python and native releases can be packaged together."""
+        for abi in ("arm64-v8a", "x86_64"):
+            with self.subTest(abi=abi):
+                self._write_zip({
+                    "bin/python3": "",
+                    "agent-core.json": json.dumps({"abi": abi, "provides": {"maafw": "6.0.0"}}),
+                }, abi=abi)
+                validate_runtime_zip(self.path, abi, "v6.0.0")
+
     def test_incompatible_core_metadata_is_not_accepted(self) -> None:
         """Correct ZIP filenames alone do not prove native/API compatibility."""
         for abi, release, error in (
             ("arm64-v8a", "5.16.0", "MaaFramework is"),
-            ("arm64-v8a", "6.0.0b2", "MaaFramework is"),
-            ("x86_64", "6.0.0b3", "ABI is"),
+            ("arm64-v8a", "6.0.0b3", "MaaFramework is"),
+            ("x86_64", "6.0.0", "ABI is"),
         ):
             with self.subTest(abi=abi, release=release):
                 self._write_zip({
                     "agent-core.json": json.dumps({"abi": abi, "provides": {"maafw": release}}),
                 })
                 with self.assertRaisesRegex(ValueError, error):
-                    validate_runtime_zip(self.path, "arm64-v8a", "v6.0.0-beta.3")
+                    validate_runtime_zip(self.path, "arm64-v8a", "v6.0.0")
 
     def test_missing_python_manifest_is_not_a_compiled_runtime(self) -> None:
         """Removing the Python manifest must not bypass checks."""

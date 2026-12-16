@@ -493,8 +493,48 @@ fn android_controller(document: &Value) -> ControllerDefinition {
             .to_string(),
         label: ANDROID_CONTROLLER.to_string(),
         controller_type: "AndroidNative".to_string(),
+        spec: ControllerSpec::AndroidNative,
         raw: declared.cloned().unwrap_or(Value::Null),
     }
+}
+
+/// Extension seam for MaaFramework v6.0 PI `type: "Custom"` controllers.
+#[cfg_attr(not(test), allow(dead_code))]
+fn parse_custom_controller(
+    item: &Value,
+    translations: &BTreeMap<String, String>,
+) -> Option<ControllerDefinition> {
+    let controller_type = item.get("type").and_then(Value::as_str)?;
+    if !controller_type.eq_ignore_ascii_case("Custom") {
+        return None;
+    }
+    let name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_string();
+    let custom = item.get("custom")?.as_object()?;
+    let library = custom
+        .get("library")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_string();
+    let config = custom
+        .get("config")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let label = localize(item.get("label").and_then(Value::as_str), translations)
+        .unwrap_or_else(|| name.clone());
+    Some(ControllerDefinition {
+        name,
+        label,
+        controller_type: "Custom".to_string(),
+        spec: ControllerSpec::Custom { library, config },
+        raw: item.clone(),
+    })
 }
 
 fn parse_welcome(
@@ -2132,5 +2172,45 @@ mod tests {
         assert_eq!(project.metadata.license.as_deref(), Some("/etc/LICENSE.md"));
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn parses_custom_controller_library_and_config() {
+        let translations = BTreeMap::from([("Custom.Label".to_string(), "自定义设备".to_string())]);
+        let parsed = parse_custom_controller(
+            &json!({
+                "name": "DeviceCustom",
+                "label": "$Custom.Label",
+                "type": "Custom",
+                "custom": {
+                    "library": "controllers/libcustom.so",
+                    "config": { "port": 5555 }
+                }
+            }),
+            &translations,
+        )
+        .expect("valid custom controller should parse");
+
+        assert_eq!(parsed.name, "DeviceCustom");
+        assert_eq!(parsed.label, "自定义设备");
+        assert_eq!(parsed.controller_type, "Custom");
+        assert_eq!(
+            parsed.spec,
+            ControllerSpec::Custom {
+                library: "controllers/libcustom.so".to_string(),
+                config: serde_json::Map::from_iter([("port".to_string(), json!(5555))]),
+            }
+        );
+
+        assert!(parse_custom_controller(
+            &json!({ "name": "MissingLib", "type": "Custom", "custom": {} }),
+            &translations,
+        )
+        .is_none());
+        assert!(parse_custom_controller(
+            &json!({ "name": "NotCustom", "type": "Adb" }),
+            &translations,
+        )
+        .is_none());
     }
 }

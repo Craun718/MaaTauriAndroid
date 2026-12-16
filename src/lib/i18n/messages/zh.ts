@@ -295,6 +295,7 @@ export const zh: Record<MessageKey, string> = {
   runHistoryDuration: "耗时",
   runHistoryEndedAt: "结束时间",
   runHistoryEventDetails: "事件详情",
+  runHistoryPipelineTransitions: "最近节点跳转",
   runHistoryOutcomeCompleted: "已完成",
   runHistoryOutcomeCancelled: "已停止",
   runHistoryOutcomeFailed: "失败",

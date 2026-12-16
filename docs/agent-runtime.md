@@ -103,7 +103,7 @@ NumPy 仍为 2.3.2，StrEnum 仍为 0.4.15。OpenCV 和 ORT 均使用目标 CPyt
 
 ```bash
 python3 scripts/build_agent_core.py \
-  --python-version 3.13.15 --maafw-version 6.0.0b3 \
+  --python-version 3.13.15 --maafw-version 6.0.0 \
   --work-dir build/agent-core --jobs 2
 
 python3 scripts/build-agent-runtime.py \
@@ -121,13 +121,13 @@ MaaFramework 版本集中在仓库根目录 `.maafwversion`（单行 release tag
 
 | 变量 | 值 | 作用 |
 |:---|:---|:---|
-| `MAAFW_VERSION` | `v6.0.0-beta.3` | 从 `.maafwversion` 读取的 MaaFramework 原生库版本（`vendor/maa` 与兜底下载） |
+| `MAAFW_VERSION` | `v6.0.0` | 从 `.maafwversion` 读取的 MaaFramework 原生库版本（`vendor/maa` 与兜底下载） |
 | `MAAFW_CORE_REPO` | `Craun718/MaaAgentCoreAndroid` | 预编译 Python 核心的来源 fork |
-| `MAAFW_CORE_TAG` | `agent-core-3.13.15-maafw6.0.0b3` | 核心版本（PyPI 包版本为 `6.0.0b3`） |
+| `MAAFW_CORE_TAG` | `agent-core-3.13.15-maafw6.0.0` | 核心版本（PyPI 包版本为 `6.0.0`） |
 
 下载或复用缓存时，组装脚本会按仓库、release tag 和 ABI 对照 `scripts/build_agent_bundle.py` 中固定的 SHA-256，校验通过后才重新解包。如果缓存校验失败，构建会停止；可删除报错所指的归档后重试。更换远程 core 时需同步录入可信的 SHA-256；显式传入 `--core` 的本地产物由调用方自行验证。
 
-对齐规则：核心自带的 Python `maa` 包版本**覆盖** `requirements.txt` 里的 `maafw` 钉定，所以升级 MaaFramework 时必须连 `MAAFW_CORE_TAG` 一起换。Python agent 与原生库之间走 AgentClient/Server IPC；v6.0.0-beta.3 使用协议 9，不要与 5.x 的库混用。组装时会在安装依赖前核对 core 清单的 ABI 和版本；Git tag `v6.0.0-beta.3` 与 Python 版本 `6.0.0b3` 视作同版。
+对齐规则：核心自带的 Python `maa` 包版本**覆盖** `requirements.txt` 里的 `maafw` 钉定，所以升级 MaaFramework 时必须连 `MAAFW_CORE_TAG` 一起换。Python agent 与原生库之间走 AgentClient/Server IPC；v6.0.0 使用协议 9，不要与 5.x 的库混用。组装时会在安装依赖前核对 core 清单的 ABI 和版本；正式版的 Git tag `v6.0.0` 与 Python 版本 `6.0.0` 视作同版，beta.3 的 runtime 包需要重新组装。
 
 默认预编译 core 不含 Python `onnxruntime`。资源项目确实需要它时，可通过 `--core` 提供带 Android 对应实现的 core，或发布新 core 后更新 tag。
 

@@ -1992,9 +1992,25 @@ mod tests {
         );
         let output = std::env::temp_dir().join(format!("logs-{}.zip", uuid::Uuid::new_v4()));
 
-        export_log_archive(&source, &[], None, Some(&runs_dir), output.clone()).unwrap();
+        let maa_logs = tempfile::tempdir().unwrap();
+        let rotated_name = "maafw.1.log.gz";
+        // A gzip member with an empty payload. Export should copy its raw bytes.
+        let rotated_log = [
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x03, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        fs::write(maa_logs.path().join(rotated_name), rotated_log).unwrap();
+        let roots = [LogExportRoot {
+            entry: "logs/maa".to_string(),
+            path: maa_logs.path().to_path_buf(),
+        }];
+        export_log_archive(&source, &roots, None, Some(&runs_dir), output.clone()).unwrap();
 
         let zip = fs::read(&output).unwrap();
+        assert_eq!(
+            zip_entry(&zip, &format!("logs/maa/{rotated_name}")),
+            rotated_log
+        );
         let history = zip_entry(&zip, "logs/runs/run_20240101_120000_2_run-1.jsonl");
         assert_eq!(history, b"started with snapshot\n");
         assert_eq!(

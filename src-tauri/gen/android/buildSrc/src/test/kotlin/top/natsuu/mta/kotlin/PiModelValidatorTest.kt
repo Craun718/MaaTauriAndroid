@@ -11,7 +11,7 @@ class PiModelValidatorTest {
     val temporaryFolder = TemporaryFolder()
 
     private fun project(interfaceJson: String, files: Map<String, String> = emptyMap()): File {
-        val root = temporaryFolder.newFolder("pi-models")
+        val root = temporaryFolder.newFolder()
         root.resolve("interface.json").writeText(interfaceJson)
         files.forEach { (path, content) ->
             root.resolve(path).apply {

@@ -807,30 +807,27 @@ fn validate_ncnn_sidecar(
         RuntimeError::NcnnModelInvalid(format!("{display} must contain a JSON object"))
     })?;
 
-    match object.get("input_shape") {
-        Some(shape_value) => {
-            let dims = shape_value.as_array().ok_or_else(|| {
-                RuntimeError::NcnnModelInvalid(format!(
-                    "{display} has invalid input_shape: expected [1, C, H, W]"
-                ))
-            })?;
-            let valid_dims = dims.len() == 4
-                && dims.first().and_then(Value::as_u64) == Some(1)
-                && dims
-                    .iter()
-                    .all(|dim| dim.as_u64().is_some_and(|value| value > 0));
-            if !valid_dims {
-                return Err(RuntimeError::NcnnModelInvalid(format!(
-                    "{display} has invalid input_shape: expected [1, C, H, W] with positive integers"
-                )));
-            }
-        }
-        None if require_input_shape => {
-            return Err(RuntimeError::NcnnModelInvalid(format!(
+    if require_input_shape {
+        let shape_value = object.get("input_shape").ok_or_else(|| {
+            RuntimeError::NcnnModelInvalid(format!(
                 "{display} is missing required input_shape [1, C, H, W]"
+            ))
+        })?;
+        let dims = shape_value.as_array().ok_or_else(|| {
+            RuntimeError::NcnnModelInvalid(format!(
+                "{display} has invalid input_shape: expected [1, C, H, W]"
+            ))
+        })?;
+        let valid_dims = dims.len() == 4
+            && dims.first().and_then(Value::as_u64) == Some(1)
+            && dims
+                .iter()
+                .all(|dim| dim.as_u64().is_some_and(|value| value > 0));
+        if !valid_dims {
+            return Err(RuntimeError::NcnnModelInvalid(format!(
+                "{display} has invalid input_shape: expected [1, C, H, W] with positive integers"
             )));
         }
-        None => {}
     }
 
     if let Some(options_value) = object.get("options") {
@@ -2443,7 +2440,7 @@ mod tests {
         }
         std::fs::write(
             model.join("det.ncnn.json"),
-            r#"{"options":{"use_fp16_packed":true,"use_fp16_storage":true,"use_fp16_arithmetic":true}}"#,
+            r#"{"input_shape":[1,3,48,-1],"options":{"use_fp16_packed":true,"use_fp16_storage":true,"use_fp16_arithmetic":true}}"#,
         )
         .unwrap();
         assert!(

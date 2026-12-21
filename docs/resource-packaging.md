@@ -139,7 +139,7 @@ MaaFramework `v6.0.0-beta.3` 的 Android NCNN 后端**仅支持 CPU 推理**（�
 
 ### 打包校验与日志排查
 
-- 若上游资源已在 `model/ocr/` 中准备了 `*.ncnn.param`，`scripts/prepare-pi.py` 会跳过 `assets/MaaCommonAssets/OCR` 的覆盖，避免被 ONNX 通用模型冲掉。
+- 若上游资源的 `model/` 目录下已包含 `*.ncnn.param`，`scripts/prepare-pi.py` 会跳过 `copy_common_ocr()`，避免 `assets/MaaCommonAssets/OCR` 覆盖或干扰 NCNN 资源。
 - `PiSyncTask`（`PiModelValidator`）会在构建期校验 NCNN 模型完整性与 `.ncnn.json` 格式，缺失必备文件或 `input_shape` / `options.use_fp16_*` 非法会直接中断打包；Android 启动/重载时 `runtime::validate_ocr_models` 会执行同一套校验。
 - 运行时可从应用运行日志确认实际后端（`Using inference backend: NCNN (CPU) (triggered by ...)` 或 `Using inference backend: ONNXRuntime`），也可在 `maafw.log` 中核对 `Using NCNN CPU` / `Using NCNN CPU for OCR`。
 

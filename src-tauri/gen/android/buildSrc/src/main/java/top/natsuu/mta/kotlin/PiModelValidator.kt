@@ -17,7 +17,8 @@ import java.math.BigInteger
  * - Every other `<stem>.ncnn.param` under `model/` must have sibling
  *   `<stem>.ncnn.bin` and `<stem>.ncnn.json`, with `input_shape: [1, C, H, W]`.
  * - Any present `.ncnn.json` must be a valid JSON object whose optional
- *   `input_shape` (when present) and `options.use_fp16_*` flags are well-typed.
+ *   `options.use_fp16_*` flags are booleans; non-OCR sidecars must also carry
+ *   a valid `input_shape: [1, C, H, W]`, while OCR sidecars ignore `input_shape`.
  */
 object PiModelValidator {
     private val OCR_NCNN_REQUIRED_FILES = listOf(
@@ -138,7 +139,10 @@ object PiModelValidator {
         val map = parsed as? Map<*, *>
             ?: return "$display must contain a JSON object"
 
-        if (map.containsKey("input_shape")) {
+        if (requireInputShape) {
+            if (!map.containsKey("input_shape")) {
+                return "$display is missing required input_shape [1, C, H, W]"
+            }
             val dims = map["input_shape"] as? List<*>
                 ?: return "$display has invalid input_shape: expected [1, C, H, W]"
             val valid = dims.size == 4 &&
@@ -147,8 +151,6 @@ object PiModelValidator {
             if (!valid) {
                 return "$display has invalid input_shape: expected [1, C, H, W] with positive integers"
             }
-        } else if (requireInputShape) {
-            return "$display is missing required input_shape [1, C, H, W]"
         }
 
         if (map.containsKey("options")) {

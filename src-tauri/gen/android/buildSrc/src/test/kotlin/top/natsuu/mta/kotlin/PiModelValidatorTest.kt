@@ -88,6 +88,14 @@ class PiModelValidatorTest {
 
     @Test
     fun validatesOptionalOcrSidecarFp16Options() {
+        val ignoredShapeRoot = project(
+            minimal(),
+            completeOcrFiles + mapOf(
+                "resource/base/model/ocr/det.ncnn.json" to """{"input_shape":[1,3,48,-1],"options":{"use_fp16_packed":true}}""",
+            ),
+        )
+        assertTrue(PiModelValidator.validate(ignoredShapeRoot).isEmpty())
+
         val root = project(
             minimal(),
             completeOcrFiles + mapOf(

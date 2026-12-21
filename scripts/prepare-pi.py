@@ -126,6 +126,8 @@ def copy_common_ocr(project: Path, interface_path: Path, destination: Path) -> N
 
     resource_path = first_resource_path(read_interface(interface_path))
     target = destination / resource_path / "model" / "ocr"
+    if target.is_dir() and any(target.glob("*.ncnn.param")):
+        return
     if target.exists():
         shutil.rmtree(target)
     copy_tree(sources[0], target)

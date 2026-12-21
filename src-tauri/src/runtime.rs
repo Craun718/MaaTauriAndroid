@@ -23,6 +23,8 @@ pub enum RuntimeError {
     ControlDisconnected,
     #[error("OCR model is incomplete: {0}")]
     OcrModelIncomplete(String),
+    #[error("NCNN model is invalid: {0}")]
+    NcnnModelInvalid(String),
     #[error("screen dimensions are unavailable")]
     ScreenSizeUnavailable,
     #[error("MaaFramework error: {0}")]
@@ -699,38 +701,204 @@ pub fn android_controller_config(
 }
 
 const OCR_ONNX_MODEL_FILES: [&str; 3] = ["det.onnx", "rec.onnx", "keys.txt"];
-const OCR_NCNN_MODEL_FILES: [&str; 7] = [
+/// Required files for MaaFramework's Android NCNN OCR backend.
+///
+/// `det.ncnn.json` and `rec.ncnn.json` are optional sidecars in MaaFramework
+/// (used only for per-model `options` such as FP16 flags) and are validated
+/// whenever present.
+const OCR_NCNN_MODEL_FILES: [&str; 5] = [
     "det.ncnn.param",
     "det.ncnn.bin",
-    "det.ncnn.json",
     "rec.ncnn.param",
     "rec.ncnn.bin",
-    "rec.ncnn.json",
     "keys.txt",
 ];
+const OCR_NCNN_SIDECAR_FILES: [&str; 2] = ["det.ncnn.json", "rec.ncnn.json"];
+const NCNN_FP16_OPTION_KEYS: [&str; 3] =
+    ["use_fp16_packed", "use_fp16_storage", "use_fp16_arithmetic"];
 
-/// Reports whether any resource path ships NCNN model weights.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InferenceBackend {
+    OnnxRuntime,
+    Ncnn { trigger: String },
+}
+
+fn display_relative_path(project_root: &str, path: &Path) -> String {
+    let root = Path::new(project_root);
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Selects the inference backend for a resource and its matched attachments.
 ///
 /// MaaFramework's NCNN backend is an all-or-nothing switch for both neural
-/// network recognition and OCR, so a single `.ncnn.param` file anywhere under
+/// network recognition and OCR, so the first `.ncnn.param` file anywhere under
 /// a resource's `model/` tree selects it for that resource.
-fn paths_use_ncnn(project_root: &str, paths: &[&str]) -> bool {
-    paths.iter().any(|path| {
+fn detect_inference_backend(project_root: &str, paths: &[&str]) -> InferenceBackend {
+    for path in paths {
         let model_dir = resource_path(project_root, path).join("model");
-        walkdir::WalkDir::new(&model_dir)
+        if let Some(entry) = walkdir::WalkDir::new(&model_dir)
+            .sort_by_file_name()
             .into_iter()
             .filter_map(Result::ok)
-            .any(|entry| {
+            .find(|entry| {
                 entry.file_type().is_file()
                     && entry
                         .file_name()
                         .to_str()
                         .is_some_and(|name| name.ends_with(".ncnn.param"))
             })
-    })
+        {
+            return InferenceBackend::Ncnn {
+                trigger: display_relative_path(project_root, entry.path()),
+            };
+        }
+    }
+    InferenceBackend::OnnxRuntime
 }
 
-/// Verifies every declared Project Interface resource can supply the OCR model
+fn matching_attached_resource_paths(
+    resource: &ResourceDefinition,
+    controllers: &[ControllerDefinition],
+) -> Vec<String> {
+    controllers
+        .iter()
+        .filter(|controller| {
+            resource.controllers.is_empty()
+                || resource
+                    .controllers
+                    .iter()
+                    .any(|name| name == &controller.name)
+        })
+        .flat_map(controller_attach_resource_paths)
+        .collect()
+}
+
+fn is_ocr_ncnn_param(model_dir: &Path, param_path: &Path) -> bool {
+    let Ok(relative) = param_path.strip_prefix(model_dir) else {
+        return false;
+    };
+    let components = relative
+        .components()
+        .map(|component| component.as_os_str())
+        .collect::<Vec<_>>();
+    matches!(
+        components.as_slice(),
+        [dir, file]
+            if dir.to_str() == Some("ocr")
+                && matches!(file.to_str(), Some("det.ncnn.param" | "rec.ncnn.param"))
+    )
+}
+
+fn validate_ncnn_sidecar(
+    project_root: &str,
+    sidecar_path: &Path,
+    require_input_shape: bool,
+) -> Result<(), RuntimeError> {
+    let display = display_relative_path(project_root, sidecar_path);
+    let content = std::fs::read_to_string(sidecar_path)
+        .map_err(|error| RuntimeError::NcnnModelInvalid(format!("{display}: {error}")))?;
+    let value: Value = serde_json::from_str(&content).map_err(|error| {
+        RuntimeError::NcnnModelInvalid(format!("{display} is not valid JSON: {error}"))
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        RuntimeError::NcnnModelInvalid(format!("{display} must contain a JSON object"))
+    })?;
+
+    match object.get("input_shape") {
+        Some(shape_value) => {
+            let dims = shape_value.as_array().ok_or_else(|| {
+                RuntimeError::NcnnModelInvalid(format!(
+                    "{display} has invalid input_shape: expected [1, C, H, W]"
+                ))
+            })?;
+            let valid_dims = dims.len() == 4
+                && dims.first().and_then(Value::as_u64) == Some(1)
+                && dims
+                    .iter()
+                    .all(|dim| dim.as_u64().is_some_and(|value| value > 0));
+            if !valid_dims {
+                return Err(RuntimeError::NcnnModelInvalid(format!(
+                    "{display} has invalid input_shape: expected [1, C, H, W] with positive integers"
+                )));
+            }
+        }
+        None if require_input_shape => {
+            return Err(RuntimeError::NcnnModelInvalid(format!(
+                "{display} is missing required input_shape [1, C, H, W]"
+            )));
+        }
+        None => {}
+    }
+
+    if let Some(options_value) = object.get("options") {
+        let options = options_value.as_object().ok_or_else(|| {
+            RuntimeError::NcnnModelInvalid(format!("{display} options must be a JSON object"))
+        })?;
+        for key in NCNN_FP16_OPTION_KEYS {
+            if let Some(flag) = options.get(key) {
+                if !flag.is_boolean() {
+                    return Err(RuntimeError::NcnnModelInvalid(format!(
+                        "{display} options.{key} must be a boolean"
+                    )));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_non_ocr_ncnn_models(project_root: &str, paths: &[&str]) -> Result<(), RuntimeError> {
+    for path in paths {
+        let model_dir = resource_path(project_root, path).join("model");
+        for entry in walkdir::WalkDir::new(&model_dir)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Some(file_name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let Some(stem) = file_name.strip_suffix(".ncnn.param") else {
+                continue;
+            };
+            let param_path = entry.path();
+            if is_ocr_ncnn_param(&model_dir, param_path) {
+                continue;
+            }
+            let Some(parent) = param_path.parent() else {
+                continue;
+            };
+            let display_param = display_relative_path(project_root, param_path);
+            let bin_path = parent.join(format!("{stem}.ncnn.bin"));
+            let json_path = parent.join(format!("{stem}.ncnn.json"));
+            let mut missing = Vec::new();
+            if !bin_path.is_file() {
+                missing.push(format!("{stem}.ncnn.bin"));
+            }
+            if !json_path.is_file() {
+                missing.push(format!("{stem}.ncnn.json"));
+            }
+            if !missing.is_empty() {
+                return Err(RuntimeError::NcnnModelInvalid(format!(
+                    "{display_param} is missing {} (expect .ncnn.param/.ncnn.bin/.ncnn.json)",
+                    missing.join(", ")
+                )));
+            }
+            validate_ncnn_sidecar(project_root, &json_path, true)?;
+        }
+    }
+    Ok(())
+}
+
+/// Verifies every declared Project Interface resource can supply its OCR model
+/// and, when NCNN is selected, complete NCNN model triples and sidecar JSON
 /// before the app starts a run. Multiple bundles may split the files across
 /// resource paths, matching how MaaFramework loads the bundles in sequence.
 pub fn validate_ocr_models(
@@ -738,21 +906,18 @@ pub fn validate_ocr_models(
     resources: &[ResourceDefinition],
     controllers: &[ControllerDefinition],
 ) -> Result<(), RuntimeError> {
-    let attached_paths = controllers
-        .iter()
-        .flat_map(controller_attach_resource_paths)
-        .collect::<Vec<_>>();
     for resource in resources {
+        let attached_paths = matching_attached_resource_paths(resource, controllers);
         let paths = resource
             .paths
             .iter()
             .map(String::as_str)
             .chain(attached_paths.iter().map(String::as_str))
             .collect::<Vec<_>>();
-        let model_files: &[&str] = if paths_use_ncnn(project_root, &paths) {
-            &OCR_NCNN_MODEL_FILES
-        } else {
-            &OCR_ONNX_MODEL_FILES
+        let backend = detect_inference_backend(project_root, &paths);
+        let model_files: &[&str] = match &backend {
+            InferenceBackend::Ncnn { .. } => &OCR_NCNN_MODEL_FILES,
+            InferenceBackend::OnnxRuntime => &OCR_ONNX_MODEL_FILES,
         };
         let model_dirs: Vec<PathBuf> = paths
             .iter()
@@ -773,11 +938,27 @@ pub fn validate_ocr_models(
                 .map(|directory| directory.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
+            let hint = match &backend {
+                InferenceBackend::Ncnn { trigger } => {
+                    format!(" (NCNN backend selected by {trigger}; NCNN has no ONNX fallback)")
+                }
+                InferenceBackend::OnnxRuntime => String::new(),
+            };
             return Err(RuntimeError::OcrModelIncomplete(format!(
-                "{} is missing {}",
-                directories,
-                missing_files.join(", ")
+                "{directories} is missing {}{hint}",
+                missing_files.join(", "),
             )));
+        }
+        if matches!(backend, InferenceBackend::Ncnn { .. }) {
+            for directory in &model_dirs {
+                for sidecar in OCR_NCNN_SIDECAR_FILES {
+                    let sidecar_path = directory.join(sidecar);
+                    if sidecar_path.is_file() {
+                        validate_ncnn_sidecar(project_root, &sidecar_path, false)?;
+                    }
+                }
+            }
+            validate_non_ocr_ncnn_models(project_root, &paths)?;
         }
     }
     Ok(())
@@ -1240,10 +1421,46 @@ pub fn create_session(
         .map(String::as_str)
         .chain(attached_paths.iter().map(String::as_str))
         .collect::<Vec<_>>();
-    if paths_use_ncnn(project_root, &resource_paths) {
-        resource
-            .use_ncnn()
-            .map_err(|error| RuntimeError::Maa(error.to_string()))?;
+    match detect_inference_backend(project_root, &resource_paths) {
+        InferenceBackend::Ncnn { trigger } => {
+            let message = format!("Using inference backend: NCNN (CPU) (triggered by {trigger})");
+            log::info!("{message}");
+            if let Some(logger) = crate::run_log::latest_global() {
+                if logger.execution_id() == execution_id {
+                    let _ = logger.append(
+                        crate::run_log::RunEventKind::Preparing,
+                        RunState::Preparing,
+                        message,
+                        None,
+                        Some(serde_json::json!({
+                            "backend": "ncnn",
+                            "device": "cpu",
+                            "trigger": trigger,
+                        })),
+                    );
+                }
+            }
+            resource.use_ncnn().map_err(|error| {
+                RuntimeError::Maa(format!("failed to enable NCNN backend: {error}"))
+            })?;
+        }
+        InferenceBackend::OnnxRuntime => {
+            let message = "Using inference backend: ONNXRuntime";
+            log::info!("{message}");
+            if let Some(logger) = crate::run_log::latest_global() {
+                if logger.execution_id() == execution_id {
+                    let _ = logger.append(
+                        crate::run_log::RunEventKind::Preparing,
+                        RunState::Preparing,
+                        message,
+                        None,
+                        Some(serde_json::json!({
+                            "backend": "onnxruntime",
+                        })),
+                    );
+                }
+            }
+        }
     }
 
     let agent_session = match agent {
@@ -2114,7 +2331,12 @@ mod tests {
         std::fs::create_dir_all(&model).unwrap();
         std::fs::write(model.join("yolo.ncnn.param"), b"param").unwrap();
 
-        assert!(paths_use_ncnn(&root.to_string_lossy(), &["base"]));
+        assert_eq!(
+            detect_inference_backend(&root.to_string_lossy(), &["base"]),
+            InferenceBackend::Ncnn {
+                trigger: "base/model/detect/yolo.ncnn.param".to_string(),
+            }
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2128,10 +2350,12 @@ mod tests {
         std::fs::write(onnx_model.join("det.onnx"), b"det").unwrap();
         std::fs::write(attached_model.join("yolo.ncnn.param"), b"param").unwrap();
 
-        assert!(paths_use_ncnn(
-            &root.to_string_lossy(),
-            &["base", "attached"]
-        ));
+        assert_eq!(
+            detect_inference_backend(&root.to_string_lossy(), &["base", "attached"]),
+            InferenceBackend::Ncnn {
+                trigger: "attached/model/detect/yolo.ncnn.param".to_string(),
+            }
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2145,24 +2369,28 @@ mod tests {
         let empty_root = std::env::temp_dir().join(format!("mta-ncnn-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(empty_root.join("base/model/ocr")).unwrap();
 
-        assert!(!paths_use_ncnn(&onnx_root.to_string_lossy(), &["base"]));
-        assert!(!paths_use_ncnn(&empty_root.to_string_lossy(), &["base"]));
+        assert_eq!(
+            detect_inference_backend(&onnx_root.to_string_lossy(), &["base"]),
+            InferenceBackend::OnnxRuntime
+        );
+        assert_eq!(
+            detect_inference_backend(&empty_root.to_string_lossy(), &["base"]),
+            InferenceBackend::OnnxRuntime
+        );
         std::fs::remove_dir_all(onnx_root).unwrap();
         std::fs::remove_dir_all(empty_root).unwrap();
     }
 
     #[test]
-    fn ocr_model_validation_accepts_a_complete_ncnn_model() {
+    fn ocr_model_validation_accepts_a_complete_ncnn_model_without_sidecars() {
         let root = std::env::temp_dir().join(format!("mta-ocr-{}", uuid::Uuid::new_v4()));
         let model = root.join("base/model/ocr");
         std::fs::create_dir_all(&model).unwrap();
         let expected_files = [
             "det.ncnn.param",
             "det.ncnn.bin",
-            "det.ncnn.json",
             "rec.ncnn.param",
             "rec.ncnn.bin",
-            "rec.ncnn.json",
             "keys.txt",
         ];
         assert_eq!(OCR_NCNN_MODEL_FILES.as_slice(), expected_files.as_slice());
@@ -2180,10 +2408,8 @@ mod tests {
         let expected_files = [
             "det.ncnn.param",
             "det.ncnn.bin",
-            "det.ncnn.json",
             "rec.ncnn.param",
             "rec.ncnn.bin",
-            "rec.ncnn.json",
             "keys.txt",
         ];
         for missing_file in expected_files {
@@ -2202,8 +2428,118 @@ mod tests {
 
             assert!(matches!(error, RuntimeError::OcrModelIncomplete(_)));
             assert!(error.to_string().contains(missing_file));
+            assert!(error.to_string().contains("no ONNX fallback"));
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn ocr_model_validation_validates_optional_ncnn_ocr_sidecars() {
+        let root = std::env::temp_dir().join(format!("mta-ocr-{}", uuid::Uuid::new_v4()));
+        let model = root.join("base/model/ocr");
+        std::fs::create_dir_all(&model).unwrap();
+        for file in OCR_NCNN_MODEL_FILES {
+            std::fs::write(model.join(file), file).unwrap();
+        }
+        std::fs::write(
+            model.join("det.ncnn.json"),
+            r#"{"options":{"use_fp16_packed":true,"use_fp16_storage":true,"use_fp16_arithmetic":true}}"#,
+        )
+        .unwrap();
+        assert!(
+            validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[]).is_ok()
+        );
+
+        std::fs::write(
+            model.join("rec.ncnn.json"),
+            r#"{"options":{"use_fp16_storage":"yes"}}"#,
+        )
+        .unwrap();
+        let error = validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[])
+            .unwrap_err();
+        assert!(matches!(error, RuntimeError::NcnnModelInvalid(_)));
+        assert!(error.to_string().contains("use_fp16_storage"));
+
+        std::fs::write(model.join("rec.ncnn.json"), "{invalid json").unwrap();
+        let error = validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[])
+            .unwrap_err();
+        assert!(matches!(error, RuntimeError::NcnnModelInvalid(_)));
+        assert!(error.to_string().contains("not valid JSON"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ncnn_validation_requires_complete_non_ocr_triple_and_input_shape() {
+        let root = std::env::temp_dir().join(format!("mta-ncnn-{}", uuid::Uuid::new_v4()));
+        let ocr = root.join("base/model/ocr");
+        let detect = root.join("base/model/detect");
+        std::fs::create_dir_all(&ocr).unwrap();
+        std::fs::create_dir_all(&detect).unwrap();
+        for file in OCR_NCNN_MODEL_FILES {
+            std::fs::write(ocr.join(file), file).unwrap();
+        }
+        std::fs::write(detect.join("yolo.ncnn.param"), b"param").unwrap();
+
+        let missing =
+            validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[])
+                .unwrap_err();
+        assert!(matches!(missing, RuntimeError::NcnnModelInvalid(_)));
+        assert!(missing.to_string().contains("yolo.ncnn.bin"));
+        assert!(missing.to_string().contains("yolo.ncnn.json"));
+
+        std::fs::write(detect.join("yolo.ncnn.bin"), b"bin").unwrap();
+        std::fs::write(detect.join("yolo.ncnn.json"), "{}").unwrap();
+        let no_shape =
+            validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[])
+                .unwrap_err();
+        assert!(matches!(no_shape, RuntimeError::NcnnModelInvalid(_)));
+        assert!(no_shape.to_string().contains("input_shape"));
+
+        std::fs::write(
+            detect.join("yolo.ncnn.json"),
+            r#"{"input_shape":[2,3,640,640]}"#,
+        )
+        .unwrap();
+        let bad_shape =
+            validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[])
+                .unwrap_err();
+        assert!(matches!(bad_shape, RuntimeError::NcnnModelInvalid(_)));
+        assert!(bad_shape.to_string().contains("input_shape"));
+
+        std::fs::write(
+            detect.join("yolo.ncnn.json"),
+            r#"{"input_shape":[1,3,640,640]}"#,
+        )
+        .unwrap();
+        assert!(
+            validate_ocr_models(&root.to_string_lossy(), &[test_resource(&["base"])], &[]).is_ok()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ocr_model_validation_filters_controller_attachments_by_resource_controllers() {
+        let root = std::env::temp_dir().join(format!("mta-ocr-{}", uuid::Uuid::new_v4()));
+        let base_model = root.join("base/model/ocr");
+        let attached_model = root.join("attached/model/detect");
+        std::fs::create_dir_all(&base_model).unwrap();
+        std::fs::create_dir_all(&attached_model).unwrap();
+        for file in OCR_ONNX_MODEL_FILES {
+            std::fs::write(base_model.join(file), file).unwrap();
+        }
+        std::fs::write(attached_model.join("model.ncnn.param"), b"param").unwrap();
+
+        let mut restricted = test_resource(&["base"]);
+        restricted.controllers = vec!["Win32".to_string()];
+
+        assert!(validate_ocr_models(
+            &root.to_string_lossy(),
+            &[restricted],
+            &[test_controller(&["attached"])],
+        )
+        .is_ok());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2225,6 +2561,9 @@ mod tests {
 
         assert!(matches!(error, RuntimeError::OcrModelIncomplete(_)));
         assert!(error.to_string().contains("det.ncnn.param"));
+        assert!(error
+            .to_string()
+            .contains("attached/model/ocr/model.ncnn.param"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2236,6 +2575,12 @@ mod tests {
         std::fs::create_dir_all(&base_model).unwrap();
         std::fs::create_dir_all(&attached_model).unwrap();
         std::fs::write(base_model.join("detector.ncnn.param"), b"param").unwrap();
+        std::fs::write(base_model.join("detector.ncnn.bin"), b"bin").unwrap();
+        std::fs::write(
+            base_model.join("detector.ncnn.json"),
+            r#"{"input_shape":[1,3,640,640]}"#,
+        )
+        .unwrap();
         for file in OCR_NCNN_MODEL_FILES {
             std::fs::write(attached_model.join(file), file).unwrap();
         }

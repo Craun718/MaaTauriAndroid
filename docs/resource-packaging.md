@@ -109,6 +109,40 @@ Agent 和预任务收到的 `PI_INTERFACE_VERSION` 为 `v2.11.0`。Android 的 `
 
 `contact` / `license` 指向文件时，对应文件随 PI 打包，不需要在 profile 里另写条目。
 
+## NCNN 推理（Android CPU）
+
+MaaFramework `v6.0.0-beta.3` 的 Android NCNN 后端**仅支持 CPU 推理**（不支持 Vulkan / GPU）；`num_threads` 由 MaaFramework 内部管理（大核 + 中核，上限 4），不开放客户端配置。同时，官方 `libMaaFramework.so` 的 `DT_NEEDED` 仍依赖 `libonnxruntime.so` 与 `libfastdeploy_ppocr.so`，即使资源全部改用 NCNN 模型，这两个库也仍会保留在 APK 中。
+
+项目采用**单格式打包 + 自动探测**策略：只要某个 `resource[].path` 或匹配控制器的 `attach_resource_path` 下 `model/` 目录树中出现任意 `*.ncnn.param` 文件，运行时就会在首次 `post_bundle` 前调用 `Resource::use_ncnn()` 切换至 NCNN，且**不会回退到 ONNXRuntime**。
+
+### 模型文件要求
+
+| 类别 | 必备文件 | 可选文件 |
+| --- | --- | --- |
+| OCR（`model/ocr/`） | `det.ncnn.param`、`det.ncnn.bin`、`rec.ncnn.param`、`rec.ncnn.bin`、`keys.txt` | `det.ncnn.json`、`rec.ncnn.json`（仅读取 `options`） |
+| 非 OCR 模型（`model/` 下其余目录） | `<stem>.ncnn.param`、`<stem>.ncnn.bin`、`<stem>.ncnn.json` | — |
+
+`<stem>.ncnn.json` 必须为合法 JSON 对象，非 OCR 模型还必须提供固定 NCHW 且 batch 为 1 的 `input_shape`；若存在 `options`，可按模型配置 ARMv8.2+ FP16 开关（默认均为 `false` / fp32）：
+
+```json
+{
+  "input_shape": [1, 3, 640, 640],
+  "options": {
+    "use_fp16_packed": true,
+    "use_fp16_storage": true,
+    "use_fp16_arithmetic": true
+  }
+}
+```
+
+开启 FP16 前需在目标设备上验证识别精度与兼容性（非 ARMv8.2 老设备不建议盲目开启）。
+
+### 打包校验与日志排查
+
+- 若上游资源已在 `model/ocr/` 中准备了 `*.ncnn.param`，`scripts/prepare-pi.py` 会跳过 `assets/MaaCommonAssets/OCR` 的覆盖，避免被 ONNX 通用模型冲掉。
+- `PiSyncTask`（`PiModelValidator`）会在构建期校验 NCNN 模型完整性与 `.ncnn.json` 格式，缺失必备文件或 `input_shape` / `options.use_fp16_*` 非法会直接中断打包；Android 启动/重载时 `runtime::validate_ocr_models` 会执行同一套校验。
+- 运行时可从应用运行日志确认实际后端（`Using inference backend: NCNN (CPU) (triggered by ...)` 或 `Using inference backend: ONNXRuntime`），也可在 `maafw.log` 中核对 `Using NCNN CPU` / `Using NCNN CPU for OCR`。
+
 ## Agent
 
 资源的 `interface.json` 里声明了 `agent` 才需要这一节。没声明就把 TOML 里的 `agent` 整段删掉。

@@ -60,6 +60,16 @@ abstract class PiSyncTask : DefaultTask() {
             val rid = mirrorchyanRid.get()
             PiMetadataOverride.mirrorchyanRid(target.resolve(PiPackage.INTERFACE_FILE), rid)
         }
+        val modelErrors = PiModelValidator.validate(target)
+        if (modelErrors.isNotEmpty()) {
+            throw GradleException(
+                buildString {
+                    append("the Project Interface contains invalid or incomplete NCNN models:\n")
+                    modelErrors.forEach { append("  - ").append(it).append('\n') }
+                    append("source: ").append(source.invariantSeparatorsPath)
+                },
+            )
+        }
     }
 
     private fun copy(from: File, to: File) {

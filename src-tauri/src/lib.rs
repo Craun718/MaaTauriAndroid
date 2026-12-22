@@ -1623,9 +1623,36 @@ fn get_privileged_backend() -> Result<PrivilegedBackend, AppError> {
 }
 
 #[tauri::command]
+fn get_enabled_privileged_backends() -> Result<Vec<PrivilegedBackend>, AppError> {
+    #[cfg(target_os = "android")]
+    {
+        let json = call_runtime_bridge_optional_string("getEnabledPrivilegedBackends")?
+            .ok_or_else(|| {
+                AppError::Message("The enabled privileged backends are unavailable".into())
+            })?;
+        let backends: Vec<PrivilegedBackend> =
+            serde_json::from_str(&json).map_err(|error| AppError::Message(error.to_string()))?;
+        if backends.is_empty() {
+            return Err(AppError::Message("No privileged backend is enabled".into()));
+        }
+        Ok(backends)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(vec![PrivilegedBackend::Shizuku, PrivilegedBackend::Root])
+    }
+}
+
+#[tauri::command]
 fn set_privileged_backend(backend: PrivilegedBackend) -> Result<(), AppError> {
     #[cfg(target_os = "android")]
     {
+        if !get_enabled_privileged_backends()?.contains(&backend) {
+            return Err(AppError::Message(format!(
+                "The {} backend is disabled in this APK",
+                backend.as_str()
+            )));
+        }
         if call_runtime_bridge_string_with_string("switchPrivilegedBackend", backend.as_str())? {
             runtime::set_privileged_backend(backend.as_str());
             Ok(())
@@ -1654,9 +1681,13 @@ fn request_privileged_access() -> Result<(), AppError> {
         if call_runtime_bridge_boolean("requestPrivilegedAccess")? {
             Ok(())
         } else {
-            Err(AppError::Message(
-                "The Shizuku permission request failed, was denied, or timed out".to_string(),
-            ))
+            let backend = PrivilegedBackend::parse(runtime::privileged_backend());
+            Err(AppError::Message(match backend {
+                PrivilegedBackend::Root => "Root access was denied or timed out".to_string(),
+                PrivilegedBackend::Shizuku => {
+                    "The Shizuku permission request failed, was denied, or timed out".to_string()
+                }
+            }))
         }
     }
 
@@ -2365,6 +2396,7 @@ fn get_schedule_status(state: State<'_, AppState>) -> Result<schedule::ScheduleS
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScheduleHealth {
+    backend: PrivilegedBackend,
     backend_available: bool,
     backend_granted: bool,
     battery_whitelisted: bool,
@@ -2381,11 +2413,9 @@ fn schedule_health() -> Result<ScheduleHealth, AppError> {
     #[cfg(target_os = "android")]
     {
         let (state, _) = runtime::control_state();
-        // State 1 is "the backend is not there at all": Shizuku is not running,
-        // or root access was never granted. Every other non-connected state is a
-        // reachable backend missing its grant (or one still coming up), which the
-        // user fixes by authorizing instead of starting the service.
+        let backend = PrivilegedBackend::parse(runtime::privileged_backend());
         Ok(ScheduleHealth {
+            backend,
             backend_available: state != 1,
             backend_granted: state == 3,
             battery_whitelisted: call_runtime_bridge_boolean("isBatteryOptimizationIgnored")?,
@@ -3245,21 +3275,27 @@ async fn start_run_core(
     let focus_translations = project.metadata.translations.clone();
     let agent_count = project.agents.len();
     let creation_execution_id = run_execution_id.clone();
+    let uses_android_native_display = matches!(
+        resolved.controller.spec,
+        domain::types::ControllerSpec::AndroidNative
+    );
     let controller_display_id = runtime::active_display_id();
-    if controller_display_id == 0 && !configuration.foreground_mode {
+    if uses_android_native_display && controller_display_id == 0 && !configuration.foreground_mode {
         return Err(fail_preparing(
             "The virtual display is not active".to_string(),
             "displayMissing",
         ));
     }
-    if let Err(error) = logger.append(
-        run_log::RunEventKind::Preparing,
-        runtime::RunState::Preparing,
-        format!("Controller bound to display {controller_display_id}"),
-        None,
-        None,
-    ) {
-        return Err(fail_preparing(error.to_string(), "runLog"));
+    if uses_android_native_display {
+        if let Err(error) = logger.append(
+            run_log::RunEventKind::Preparing,
+            runtime::RunState::Preparing,
+            format!("Controller bound to display {controller_display_id}"),
+            None,
+            None,
+        ) {
+            return Err(fail_preparing(error.to_string(), "runLog"));
+        }
     }
     let resolved_for_run = resolved.clone();
     let base_pipeline = resolved.base_pipeline.clone();
@@ -3372,14 +3408,16 @@ async fn start_run_core(
         }
         // Pre-tasks can intentionally stop or launch the target app. Begin
         // health probing only after they finish, retaining the total time limit.
-        let _supervisor = run_supervisor::SupervisorGuard::start(
-            &app,
-            logger_for_run.clone(),
-            sessions.clone(),
-            &run_execution_id,
-            controller_display_id,
-            max_run_duration.map(|limit| limit.saturating_sub(preparation_started.elapsed())),
-        );
+        let _supervisor = uses_android_native_display.then(|| {
+            run_supervisor::SupervisorGuard::start(
+                &app,
+                logger_for_run.clone(),
+                sessions.clone(),
+                &run_execution_id,
+                controller_display_id,
+                max_run_duration.map(|limit| limit.saturating_sub(preparation_started.elapsed())),
+            )
+        });
         let creation = tokio::task::spawn_blocking(move || {
             let agent = agent::prepare_android(agent_count)
                 .map_err(|error| crate::runtime::RuntimeError::Maa(error.to_string()))?;
@@ -3421,8 +3459,8 @@ async fn start_run_core(
                         let _ = app.emit("run-event", &event);
                     }
                 }
-                if let Err(error) = tasker.add_context_event_sink(Box::new(run_diagnosis::DiagSink))
-                {
+                let diagnostics = run_diagnosis::DiagSink::new(runtime::maa_debug_mode());
+                if let Err(error) = tasker.add_context_event_sink(Box::new(diagnostics.clone())) {
                     if let Ok(event) = logger_for_run.append(
                         run_log::RunEventKind::Warning,
                         runtime::RunState::Running,
@@ -3480,6 +3518,7 @@ async fn start_run_core(
                         &tasks,
                         &base_pipeline,
                         &task_logger,
+                        &diagnostics,
                         &report_progress,
                         &probe_target_app_state,
                     )
@@ -3572,6 +3611,7 @@ async fn start_run_core(
                             status,
                             diagnosis,
                             diagnostic_code,
+                            transitions,
                             screenshot,
                             // Already consumed by `is_natural_end()` above: a
                             // failure the user cut short is reported exactly like
@@ -3605,6 +3645,7 @@ async fn start_run_core(
                                 &status,
                                 diagnosis.as_deref(),
                                 diagnostic_code,
+                                &transitions,
                             );
                             let telemetry_message = message.clone();
                             (
@@ -4704,6 +4745,7 @@ mod tests {
             name: "Android".to_string(),
             label: "Android".to_string(),
             controller_type: "adb".to_string(),
+            spec: Default::default(),
             raw: serde_json::Value::Null,
         }];
         project.resources = vec![ResourceDefinition {
@@ -6073,6 +6115,7 @@ pub fn run() {
             reset_task_parameters,
             privileged_status,
             get_privileged_backend,
+            get_enabled_privileged_backends,
             set_privileged_backend,
             request_privileged_access,
             open_shizuku,

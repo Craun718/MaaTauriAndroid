@@ -1,11 +1,12 @@
 import { ArrowLeft, ChevronDown, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 import { RichDescription } from "../../components/RichDescription";
 import { formatDateTime } from "../../components/ScheduleEntryCard";
 import { readRunHistory } from "../../lib/api";
 import { localizeRunEvent, useTranslation } from "../../lib/i18n";
 import type { RunHistoryDateGroup } from "../../lib/runHistory";
 import {
+  extractPipelineTransitions,
   formatBytes,
   formatDuration,
   isTerminalEvent,
@@ -242,9 +243,10 @@ export function RunHistoryDetail({
                 )}
               </div>
               {expanded ? (
-                <pre className="mt-1 max-h-48 overflow-auto rounded-md border border-line bg-surface-muted p-2 text-xs text-ink-muted">
-                  {JSON.stringify(event.data, null, 2)}
-                </pre>
+                <EventDetails
+                  data={event.data}
+                  title={t("runHistoryPipelineTransitions")}
+                />
               ) : null}
             </li>
           );
@@ -263,6 +265,52 @@ export function RunHistoryDetail({
           {t(OUTCOME_KEYS[outcome])}
         </span>
       </div>
+    </div>
+  );
+}
+
+function EventDetails({
+  data,
+  title,
+}: {
+  data?: Record<string, unknown>;
+  title: string;
+}): ReactElement {
+  const transitions = extractPipelineTransitions(data);
+  const seen = new Map<string, number>();
+  return (
+    <div className="mt-1 space-y-1.5">
+      {transitions.length > 0 ? (
+        <div className="rounded-md border border-line bg-surface-muted p-2 text-xs">
+          <p className="mb-1 font-medium text-ink">{title}</p>
+          <ol className="space-y-0.5 text-ink-muted">
+            {transitions.map((step) => {
+              const baseKey = `${step.taskId}:${step.from}->${step.to}:${step.reason}`;
+              const count = (seen.get(baseKey) ?? 0) + 1;
+              seen.set(baseKey, count);
+              return (
+                <li
+                  key={`${baseKey}#${count}`}
+                  className="flex flex-wrap items-baseline gap-x-1.5 break-all"
+                >
+                  <span className="text-ink">
+                    {step.from} → {step.to}
+                  </span>
+                  <span>({step.reason})</span>
+                  {step.parentTaskId != null && step.parentTaskId !== 0 ? (
+                    <span>
+                      #{step.parentTaskId}→#{step.taskId}
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      ) : null}
+      <pre className="max-h-48 overflow-auto rounded-md border border-line bg-surface-muted p-2 text-xs text-ink-muted">
+        {JSON.stringify(data, null, 2)}
+      </pre>
     </div>
   );
 }

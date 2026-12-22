@@ -1,10 +1,13 @@
 use crate::agent::AgentSession;
-use crate::domain::types::{ControllerDefinition, ResolvedTask, ResourceDefinition};
+use crate::domain::types::{
+    ControllerDefinition, ControllerSpec, ResolvedTask, ResourceDefinition,
+};
+use crate::run_diagnosis::{DiagSink, PipelineTransition};
 #[cfg(target_os = "android")]
 use jni::objects::{GlobalRef, JClass, JString};
 use maa_framework::{
-    common::MaaStatus, controller::Controller, resource::Resource, tasker::Tasker,
-    AndroidNativeControllerConfig, AndroidScreenResolution,
+    common::MaaStatus, controller::Controller, notification::ResourceLoadError, resource::Resource,
+    tasker::Tasker, AndroidNativeControllerConfig, AndroidScreenResolution,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -25,6 +28,10 @@ pub enum RuntimeError {
     OcrModelIncomplete(String),
     #[error("NCNN model is invalid: {0}")]
     NcnnModelInvalid(String),
+    #[error("resource bundle {path} could not be loaded{details}")]
+    ResourceBundleLoad { path: PathBuf, details: String },
+    #[error("custom controller library {path} is unavailable: {reason}")]
+    CustomControllerLibrary { path: PathBuf, reason: String },
     #[error("screen dimensions are unavailable")]
     ScreenSizeUnavailable,
     #[error("MaaFramework error: {0}")]
@@ -1386,8 +1393,7 @@ pub fn create_session(
     configure_framework_logging();
     let mut pi_environment = pi_env.cloned().unwrap_or_default();
 
-    let config = android_controller_config(display_id, force_stop)?;
-    let controller = Controller::new_android_native(&config)?;
+    let controller = create_controller(project_root, &resolved.controller, display_id, force_stop)?;
     if let Some(logger) = crate::run_log::latest_global() {
         if logger.execution_id() == execution_id {
             let _ = logger.append_to_ui(
@@ -1480,19 +1486,9 @@ pub fn create_session(
         _ => None,
     };
 
-    for relative in &resolved.resource.paths {
-        let path = resource_path(project_root, relative);
-        if !path.is_dir() {
-            return Err(RuntimeError::LibraryNotLoaded(format!(
-                "resource bundle does not exist: {}",
-                path.display()
-            )));
-        }
-        resource
-            .post_bundle(&path.to_string_lossy())
-            .map_err(RuntimeError::from)?
-            .wait();
-    }
+    load_resource_bundles(project_root, &resolved.resource.paths, |path| {
+        load_resource_bundle(&resource, path)
+    })?;
     if !resource.loaded() {
         return Err(RuntimeError::Maa("resource loading failed".to_string()));
     }
@@ -1531,19 +1527,9 @@ pub fn create_session(
         }
     }
 
-    for relative in &attached_paths {
-        let path = resource_path(project_root, &relative);
-        if !path.is_dir() {
-            return Err(RuntimeError::LibraryNotLoaded(format!(
-                "attached resource bundle does not exist: {}",
-                path.display()
-            )));
-        }
-        resource
-            .post_bundle(&path.to_string_lossy())
-            .map_err(RuntimeError::from)?
-            .wait();
-    }
+    load_resource_bundles(project_root, &attached_paths, |path| {
+        load_resource_bundle(&resource, path)
+    })?;
     if !resource.loaded() {
         return Err(RuntimeError::Maa(
             "attached resource loading failed".to_string(),
@@ -1563,6 +1549,130 @@ pub fn create_session(
         tasker,
         agent: agent_session,
     })
+}
+
+fn create_controller(
+    project_root: &str,
+    controller: &ControllerDefinition,
+    display_id: u32,
+    force_stop: bool,
+) -> Result<Controller, RuntimeError> {
+    match &controller.spec {
+        ControllerSpec::AndroidNative => {
+            let config = android_controller_config(display_id, force_stop)?;
+            Ok(Controller::new_android_native(&config)?)
+        }
+        ControllerSpec::Custom { library, config } => {
+            let path = resolve_custom_controller_library(project_root, library)?;
+            let path_str = path.to_string_lossy();
+            // SAFETY: The caller-configured library is validated to live inside
+            // the trusted project root and must implement MaaCustomController.
+            Ok(unsafe { Controller::new_custom_from_library(&path_str, config) }?)
+        }
+    }
+}
+
+fn resolve_custom_controller_library(
+    project_root: &str,
+    library: &str,
+) -> Result<PathBuf, RuntimeError> {
+    let trimmed = library.trim();
+    let relative = Path::new(trimmed);
+    if trimmed.is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(RuntimeError::CustomControllerLibrary {
+            path: PathBuf::from(library),
+            reason: "library path must stay within the project root".to_string(),
+        });
+    }
+    let root = PathBuf::from(project_root);
+    let candidate = root.join(relative);
+    if !candidate.is_file() {
+        return Err(RuntimeError::CustomControllerLibrary {
+            path: candidate,
+            reason: "file does not exist".to_string(),
+        });
+    }
+    let canonical_root =
+        std::fs::canonicalize(&root).map_err(|error| RuntimeError::CustomControllerLibrary {
+            path: candidate.clone(),
+            reason: error.to_string(),
+        })?;
+    let canonical_candidate = std::fs::canonicalize(&candidate).map_err(|error| {
+        RuntimeError::CustomControllerLibrary {
+            path: candidate.clone(),
+            reason: error.to_string(),
+        }
+    })?;
+    if !canonical_candidate.starts_with(&canonical_root) {
+        return Err(RuntimeError::CustomControllerLibrary {
+            path: candidate,
+            reason: "library path escapes the project root".to_string(),
+        });
+    }
+    Ok(canonical_candidate)
+}
+
+fn load_resource_bundles(
+    project_root: &str,
+    paths: &[String],
+    mut load: impl FnMut(&Path) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    for relative in paths {
+        load(&resource_path(project_root, relative))?;
+    }
+    Ok(())
+}
+
+fn load_resource_bundle(resource: &Resource, path: &Path) -> Result<(), RuntimeError> {
+    if !path.is_dir() {
+        return Err(RuntimeError::ResourceBundleLoad {
+            path: path.to_path_buf(),
+            details: ": directory does not exist".to_string(),
+        });
+    }
+    let job = resource
+        .post_bundle(&path.to_string_lossy())
+        .map_err(|error| RuntimeError::ResourceBundleLoad {
+            path: path.to_path_buf(),
+            details: format!(": {error}"),
+        })?;
+    if job.wait().is_success() {
+        return Ok(());
+    }
+    let errors = resource
+        .get_load_detail(job.id)
+        .ok()
+        .flatten()
+        .and_then(|detail| detail.errors)
+        .unwrap_or_default();
+    Err(resource_bundle_load_error(path, &errors))
+}
+
+fn resource_bundle_load_error(path: &Path, errors: &[ResourceLoadError]) -> RuntimeError {
+    let mut details = String::new();
+    for error in errors {
+        details.push_str(if details.is_empty() { ": " } else { "; " });
+        details.push_str(&error.code);
+        for (name, value) in [
+            ("file", &error.file),
+            ("node", &error.node),
+            ("field", &error.field),
+            ("pointer", &error.pointer),
+        ] {
+            if let Some(value) = value {
+                details.push_str(&format!(", {name}={value}"));
+            }
+        }
+    }
+    RuntimeError::ResourceBundleLoad {
+        path: path.to_path_buf(),
+        details,
+    }
 }
 
 /// `controller.attach_resource_path` extras loaded after the selected resource's
@@ -1636,6 +1746,7 @@ pub enum RunOutcome {
         /// could not be interrogated.
         diagnosis: Option<String>,
         diagnostic_code: Option<&'static str>,
+        transitions: Vec<PipelineTransition>,
         /// Failure screenshot taken at the moment of the failure, or why it
         /// could not be captured. Captured there rather than at the end of the
         /// run because later tasks keep changing the picture.
@@ -1672,15 +1783,20 @@ pub fn task_failed_event(
     status: &MaaStatus,
     diagnosis: Option<&str>,
     diagnostic_code: Option<&'static str>,
+    transitions: &[PipelineTransition],
 ) -> (String, Option<Value>) {
     let message = format!("Maa task {entry} failed: {status}");
-    let data = match diagnostic_code {
+    let mut data = match diagnostic_code {
         Some(diagnostic_code) => Some(serde_json::json!({
             "diagnosis": diagnosis,
             "diagnostic": diagnostic_code,
         })),
         None => diagnosis.map(|diagnosis| serde_json::json!({ "diagnosis": diagnosis })),
     };
+    if !transitions.is_empty() {
+        data.get_or_insert_with(|| serde_json::json!({}))["pipelineTransitions"] =
+            serde_json::json!(transitions);
+    }
     (message, data)
 }
 
@@ -1688,13 +1804,18 @@ pub fn task_failed_event(
 /// them in the UI. MaaFramework has no pause API, so the in-flight task
 /// keeps running — the gate only holds back the next task. Stopping the
 /// run breaks the wait.
-fn wait_for_modal_acks(tasker: &Arc<Tasker>) {
+fn wait_for_modal_acks(tasker: &Arc<Tasker>) -> bool {
     while crate::focus::pending_modals() > 0 {
         if tasker.stopping() {
-            return;
+            return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    !tasker.stopping()
+}
+
+fn task_was_stopped(status: MaaStatus, stopping: impl FnOnce() -> bool) -> bool {
+    status.cancelled() || (!status.is_success() && stopping())
 }
 
 /// Collects task failures while the queue keeps advancing. MaaFwApp (and MXU)
@@ -1713,30 +1834,14 @@ struct TaskFailure {
     status: MaaStatus,
     diagnosis: Option<String>,
     diagnostic_code: Option<&'static str>,
+    transitions: Vec<PipelineTransition>,
     screenshot: Result<PathBuf, String>,
 }
 
 impl FailureLog {
     /// Keeps only the first failure; the rest are already in the live feed.
-    fn record(
-        &mut self,
-        entry: String,
-        task_name: String,
-        status: MaaStatus,
-        diagnosis: Option<String>,
-        diagnostic_code: Option<&'static str>,
-        screenshot: Result<PathBuf, String>,
-    ) {
-        if self.first.is_none() {
-            self.first = Some(TaskFailure {
-                entry,
-                task_name,
-                status,
-                diagnosis,
-                diagnostic_code,
-                screenshot,
-            });
-        }
+    fn record(&mut self, failure: TaskFailure) {
+        self.first.get_or_insert(failure);
     }
 
     fn into_outcome(self) -> Option<RunOutcome> {
@@ -1758,6 +1863,7 @@ impl FailureLog {
             status: failure.status,
             diagnosis: failure.diagnosis,
             diagnostic_code: failure.diagnostic_code,
+            transitions: failure.transitions,
             screenshot: failure.screenshot,
             stopped,
         })
@@ -1785,6 +1891,7 @@ pub fn run_tasks(
     tasks: &[ResolvedTask],
     base_pipeline: &Value,
     logger: &crate::run_log::RunLogger,
+    diagnostics: &DiagSink,
     progress: &dyn Fn(u32, u32, &ResolvedTask),
     state_probe: &dyn Fn() -> Option<crate::run_diagnosis::TargetAppState>,
 ) -> Result<RunOutcome, RuntimeError> {
@@ -1805,10 +1912,9 @@ pub fn run_tasks(
     let total = tasks.iter().filter(|task| task.enabled).count() as u32;
     let mut failures = FailureLog::default();
     for (index, task) in tasks.iter().filter(|task| task.enabled).enumerate() {
-        if tasker.stopping() {
+        if !wait_for_modal_acks(tasker) {
             return Ok(failures.into_stopped_outcome());
         }
-        wait_for_modal_acks(tasker);
         progress(index as u32 + 1, total, task);
         logger
             .append_to_ui(
@@ -1820,17 +1926,18 @@ pub fn run_tasks(
             )
             .map_err(|error| RuntimeError::Maa(error.to_string()))?;
         let pipeline = task_pipeline(base_pipeline, Some(task));
+        diagnostics.begin_task();
         // A failure to *post* is not a task failure: the queue never started,
         // so it ends the run instead of being remembered and stepped over.
         let job = tasker
             .post_task(&task.task.entry, &pipeline.to_string())
             .map_err(RuntimeError::from)?;
         let status = job.wait();
+        if task_was_stopped(status, || tasker.stopping()) {
+            return Ok(failures.into_stopped_outcome());
+        }
         if status.is_success() {
             continue;
-        }
-        if tasker.stopping() {
-            return Ok(failures.into_stopped_outcome());
         }
         let entry = task.task.entry.clone();
         let task_name = task.task.name.clone();
@@ -1858,14 +1965,15 @@ pub fn run_tasks(
             let screenshot =
                 crate::diagnostics::capture_failure_screenshot(logger.run_dir(), &entry)
                     .map_err(|error| error.to_string());
-            failures.record(
+            failures.record(TaskFailure {
                 entry,
                 task_name,
                 status,
                 diagnosis,
                 diagnostic_code,
+                transitions: diagnostics.recent_transitions(),
                 screenshot,
-            );
+            });
             if failure_stops_queue(&cause) {
                 break;
             }
@@ -1942,6 +2050,74 @@ mod tests {
     }
 
     #[test]
+    fn bundles_load_in_order_and_a_later_success_cannot_mask_a_failure() {
+        let paths = [
+            "base".to_string(),
+            "broken".to_string(),
+            "extra".to_string(),
+        ];
+        let mut visited = Vec::new();
+        let error = load_resource_bundles("/project", &paths, |path| {
+            visited.push(path.to_path_buf());
+            if path.ends_with("broken") {
+                return Err(resource_bundle_load_error(path, &[]));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(
+            visited,
+            [
+                PathBuf::from("/project/base"),
+                PathBuf::from("/project/broken")
+            ]
+        );
+        assert_eq!(
+            error.to_string(),
+            "resource bundle /project/broken could not be loaded"
+        );
+    }
+
+    #[test]
+    fn attached_bundle_failure_names_its_source_after_the_base_bundles_load() {
+        let mut visited = Vec::new();
+        let errors = [ResourceLoadError {
+            code: "node_reference_not_found".to_string(),
+            file: Some("pipeline/example.json".to_string()),
+            node: Some("Start".to_string()),
+            pointer: Some("/Start/next/0".to_string()),
+            field: Some("next".to_string()),
+            target: None,
+        }];
+        let mut load = |path: &Path| {
+            visited.push(path.to_path_buf());
+            if path.ends_with("attached") {
+                return Err(resource_bundle_load_error(path, &errors));
+            }
+            Ok(())
+        };
+        load_resource_bundles(
+            "/project",
+            &["base".to_string(), "overlay".to_string()],
+            &mut load,
+        )
+        .unwrap();
+        let error = load_resource_bundles("/project", &["attached".to_string()], load).unwrap_err();
+        assert_eq!(
+            visited,
+            [
+                PathBuf::from("/project/base"),
+                PathBuf::from("/project/overlay"),
+                PathBuf::from("/project/attached"),
+            ]
+        );
+        assert_eq!(
+            error.to_string(),
+            "resource bundle /project/attached could not be loaded: node_reference_not_found, file=pipeline/example.json, node=Start, field=next, pointer=/Start/next/0"
+        );
+    }
+
+    #[test]
     fn only_natural_run_endings_qualify_for_closing_the_target_app() {
         assert!(RunOutcome::Completed.is_natural_end());
         assert!(RunOutcome::Failed {
@@ -1950,6 +2126,7 @@ mod tests {
             status: MaaStatus::FAILED,
             diagnosis: None,
             diagnostic_code: None,
+            transitions: Vec::new(),
             screenshot: Err("not captured in this test".to_string()),
             stopped: false,
         }
@@ -1963,6 +2140,7 @@ mod tests {
             status: MaaStatus::FAILED,
             diagnosis: None,
             diagnostic_code: None,
+            transitions: Vec::new(),
             screenshot: Err("not captured in this test".to_string()),
             stopped: true,
         }
@@ -1980,6 +2158,18 @@ mod tests {
             FailureLog::default().into_stopped_outcome(),
             RunOutcome::Stopped
         ));
+    }
+
+    #[test]
+    fn cancelled_status_is_terminal_even_after_the_tasker_settles() {
+        assert!(task_was_stopped(MaaStatus::CANCELLED, || false));
+    }
+
+    #[test]
+    fn task_failure_and_pipeline_stop_task_keep_their_framework_results() {
+        assert!(!task_was_stopped(MaaStatus::FAILED, || false));
+        assert!(task_was_stopped(MaaStatus::FAILED, || true));
+        assert!(!task_was_stopped(MaaStatus::SUCCEEDED, || true));
     }
 
     #[test]
@@ -2006,15 +2196,17 @@ mod tests {
     #[test]
     fn stopping_after_a_failure_still_reports_that_failure() {
         let mut failures = FailureLog::default();
-        failures.record(
-            "SellProduct".to_string(),
-            "OutpostTrading".to_string(),
-            MaaStatus::FAILED,
-            Some("no app was running on the controlled display".to_string()),
-            Some("screenEmpty"),
-            Err("not captured in this test".to_string()),
-        );
+        failures.record(TaskFailure {
+            entry: "SellProduct".to_string(),
+            task_name: "OutpostTrading".to_string(),
+            status: MaaStatus::FAILED,
+            diagnosis: Some("no app was running on the controlled display".to_string()),
+            diagnostic_code: Some("screenEmpty"),
+            transitions: Vec::new(),
+            screenshot: Err("not captured in this test".to_string()),
+        });
 
+        assert!(task_was_stopped(MaaStatus::CANCELLED, || false));
         match failures.into_stopped_outcome() {
             RunOutcome::Failed {
                 entry,
@@ -2040,23 +2232,25 @@ mod tests {
     #[test]
     fn a_failing_task_does_not_hide_later_tasks_and_the_first_failure_is_reported() {
         let mut failures = FailureLog::default();
-        failures.record(
-            "SellProduct".to_string(),
-            "OutpostTrading".to_string(),
-            MaaStatus::FAILED,
-            Some("the virtual display was lost".to_string()),
-            None,
-            Ok(PathBuf::from("screens/failure.png")),
-        );
+        failures.record(TaskFailure {
+            entry: "SellProduct".to_string(),
+            task_name: "OutpostTrading".to_string(),
+            status: MaaStatus::FAILED,
+            diagnosis: Some("the virtual display was lost".to_string()),
+            diagnostic_code: None,
+            transitions: Vec::new(),
+            screenshot: Ok(PathBuf::from("screens/failure.png")),
+        });
         // The queue kept going: a later task succeeded, then another failed.
-        failures.record(
-            "Collect".to_string(),
-            "DailyRewards".to_string(),
-            MaaStatus::FAILED,
-            Some("this diagnosis must be dropped".to_string()),
-            None,
-            Ok(PathBuf::from("screens/failure.png")),
-        );
+        failures.record(TaskFailure {
+            entry: "Collect".to_string(),
+            task_name: "DailyRewards".to_string(),
+            status: MaaStatus::FAILED,
+            diagnosis: Some("this diagnosis must be dropped".to_string()),
+            diagnostic_code: None,
+            transitions: Vec::new(),
+            screenshot: Ok(PathBuf::from("screens/failure.png")),
+        });
 
         let outcome = failures
             .into_outcome()
@@ -2070,6 +2264,7 @@ mod tests {
                 diagnostic_code,
                 screenshot,
                 stopped,
+                ..
             } => {
                 assert_eq!(entry, "SellProduct");
                 assert_eq!(task_name, "OutpostTrading");
@@ -2090,6 +2285,7 @@ mod tests {
             &MaaStatus::FAILED,
             Some("recognition matched nothing; last unmatched nodes: CandyCancel"),
             None,
+            &[],
         );
         assert_eq!(message, "Maa task StartUp failed: Failed");
         assert_eq!(
@@ -2099,8 +2295,13 @@ mod tests {
             }))
         );
 
-        let (message, data) =
-            task_failed_event("StartUp", &MaaStatus::FAILED, None, Some("screenEmpty"));
+        let (message, data) = task_failed_event(
+            "StartUp",
+            &MaaStatus::FAILED,
+            None,
+            Some("screenEmpty"),
+            &[],
+        );
         assert_eq!(message, "Maa task StartUp failed: Failed");
         assert_eq!(
             data,
@@ -2110,7 +2311,7 @@ mod tests {
             }))
         );
 
-        let (_, data) = task_failed_event("StartUp", &MaaStatus::FAILED, None, None);
+        let (_, data) = task_failed_event("StartUp", &MaaStatus::FAILED, None, None, &[]);
         assert_eq!(data, None);
     }
 
@@ -2315,6 +2516,7 @@ mod tests {
             name: "ADB".to_string(),
             label: "Android".to_string(),
             controller_type: "AndroidNative".to_string(),
+            spec: Default::default(),
             raw: serde_json::json!({
                 "attach_resource_path": paths,
             }),
@@ -2777,6 +2979,7 @@ mod tests {
     fn stop_origin_phrases_only_the_manual_case_as_a_stop() {
         assert_eq!(StopOrigin::User.outcome_label(), "stopped");
         assert_eq!(StopOrigin::Fatal.outcome_label(), "aborted");
+        assert_eq!(StopOrigin::RunDurationLimit.outcome_label(), "time_limit");
         assert_eq!(StopOrigin::User.message(), "The run was stopped");
         assert!(StopOrigin::Fatal.message().contains("aborted"));
         assert!(StopOrigin::RunDurationLimit
@@ -2835,8 +3038,37 @@ mod tests {
             name: "controller".to_string(),
             label: "Controller".to_string(),
             controller_type: "AndroidNative".to_string(),
+            spec: Default::default(),
             raw: serde_json::Value::Null,
         };
+    }
+
+    #[test]
+    fn custom_controller_library_must_exist_inside_project_root() {
+        let root = std::env::temp_dir().join(format!("mta-custom-ctrl-{}", uuid::Uuid::new_v4()));
+        let lib_dir = root.join("controllers");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let lib_file = lib_dir.join("libcustom.so");
+        std::fs::write(&lib_file, b"").unwrap();
+
+        let resolved =
+            resolve_custom_controller_library(&root.to_string_lossy(), "controllers/libcustom.so")
+                .expect("relative library inside project root should resolve");
+        assert_eq!(resolved, std::fs::canonicalize(&lib_file).unwrap());
+
+        for invalid in [
+            "",
+            "/etc/libcustom.so",
+            "../outside.so",
+            "controllers/missing.so",
+        ] {
+            assert!(
+                resolve_custom_controller_library(&root.to_string_lossy(), invalid).is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
+
+        std::fs::remove_dir_all(&root).ok();
         let _resource = ResourceDefinition {
             name: "resource".to_string(),
             label: "Resource".to_string(),

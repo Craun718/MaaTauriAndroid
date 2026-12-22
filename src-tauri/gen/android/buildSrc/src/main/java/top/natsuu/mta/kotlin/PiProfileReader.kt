@@ -20,6 +20,8 @@ data class PiProfile(
     val agent: AgentProfile?,
     val signing: SigningProfile?,
     val virtualDisplayOrientation: VirtualDisplayOrientation,
+    val enableRoot: Boolean,
+    val enableShizuku: Boolean,
 )
 
 enum class VirtualDisplayOrientation {
@@ -68,6 +70,12 @@ object PiProfileReader {
                 "from interface.json. Remove it from ${file.invariantSeparatorsPath}"
         }
 
+        val enableRoot = enabledByDefault(result, "enable_root")
+        val enableShizuku = enabledByDefault(result, "enable_shizuku")
+        require(enableRoot || enableShizuku) {
+            "${file.invariantSeparatorsPath}: enable_root or enable_shizuku must be enabled"
+        }
+
         val agentTable = result.getTable("agent")
         val agent: AgentProfile? = agentTable?.let { table -> readAgent(table, file, abi) }
         val signingTable = result.getTable("signing")
@@ -84,7 +92,15 @@ object PiProfileReader {
             agent = agent,
             signing = signing,
             virtualDisplayOrientation = virtualDisplayOrientation(result),
+            enableRoot = enableRoot,
+            enableShizuku = enableShizuku,
         )
+    }
+
+    private fun enabledByDefault(table: TomlTable, key: String): Boolean {
+        val value = table.get(key) ?: return true
+        require(value is Boolean) { "$key must be a boolean" }
+        return value
     }
 
     private fun readAgent(table: TomlTable, profileFile: File, abi: String): AgentProfile {

@@ -1,3 +1,5 @@
+import type { PrivilegedBackend } from "./system";
+
 export type ScheduleTrigger =
   | { kind: "fixedTime"; days: number[]; times: string[] }
   | {
@@ -47,6 +49,7 @@ export interface ScheduleSummary {
 
 /** Prerequisites a scheduled run depends on, probed for the schedule page. */
 export interface ScheduleHealth {
+  backend: PrivilegedBackend;
   backendAvailable: boolean;
   backendGranted: boolean;
   batteryWhitelisted: boolean;

@@ -6,14 +6,13 @@ import type {
 } from "./types";
 
 /**
- * Prerequisites a scheduled run needs, in report order. `backendDown` and
- * `backendNotGranted` are split because a backend that is not running cannot be
- * authorized either: reporting "not granted" there would send the user to grant
- * access on a service that is not there.
+ * Prerequisites a scheduled run needs, in report order. Shizuku must be
+ * running before it can grant access. Root is started by requesting access.
  */
 export type ScheduleHealthIssue =
   | "backendDown"
   | "backendNotGranted"
+  | "rootNotGranted"
   | "battery"
   | "exactAlarm"
   | "notification"
@@ -22,6 +21,7 @@ export type ScheduleHealthIssue =
 const HEALTH_KEYS: Record<ScheduleHealthIssue, MessageKey> = {
   backendDown: "scheduleHealthBackendDown",
   backendNotGranted: "scheduleHealthBackendNotGranted",
+  rootNotGranted: "scheduleHealthRootNotGranted",
   battery: "scheduleHealthBattery",
   exactAlarm: "scheduleHealthExactAlarm",
   notification: "scheduleHealthNotification",
@@ -33,10 +33,14 @@ export function scheduleHealthIssues(
   health: ScheduleHealth,
 ): ScheduleHealthIssue[] {
   const issues: ScheduleHealthIssue[] = [];
-  if (!health.backendAvailable) {
-    issues.push("backendDown");
-  } else if (!health.backendGranted) {
-    issues.push("backendNotGranted");
+  if (!health.backendGranted) {
+    if (health.backend === "root") {
+      issues.push("rootNotGranted");
+    } else {
+      issues.push(
+        health.backendAvailable ? "backendNotGranted" : "backendDown",
+      );
+    }
   }
   if (!health.batteryWhitelisted) issues.push("battery");
   if (!health.exactAlarmAllowed) issues.push("exactAlarm");

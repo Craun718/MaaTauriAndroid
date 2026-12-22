@@ -75,7 +75,7 @@ export const en = {
     "Check the app, framework, and resource versions here. Include them when reporting a problem after an update.",
   guidePrivilegeTitle: "Authorize the control unit",
   guidePrivilegeBody:
-    "Tasks need Root or Shizuku access. Pick a backend, request access, and wait for the granted state here before starting a run.",
+    "If both modes are available, choose Root or Shizuku. Request access for the mode shown here and wait for it to be granted before starting a run.",
   guideTasksTabTitle: "Open the Tasks tab",
   guideTasksTabBody:
     "Use the bottom navigation to switch to Tasks. The next steps cover resource selection, plans, and run controls.",
@@ -447,6 +447,7 @@ export const en = {
   runHistoryDuration: "Duration",
   runHistoryEndedAt: "Ended at",
   runHistoryEventDetails: "Event details",
+  runHistoryPipelineTransitions: "Recent node transitions",
   runHistoryOutcomeCompleted: "Completed",
   runHistoryOutcomeCancelled: "Stopped",
   runHistoryOutcomeFailed: "Failed",
@@ -526,6 +527,7 @@ export const en = {
   scheduleHealthBackendDown: "The privileged backend is not running",
   scheduleHealthBackendNotGranted:
     "The privileged backend has not been authorized",
+  scheduleHealthRootNotGranted: "Root access has not been granted",
   scheduleHealthBattery: "Battery optimization is not ignored",
   scheduleHealthExactAlarm: "Exact alarms are not allowed",
   scheduleHealthNotification: "Notification permission is off",

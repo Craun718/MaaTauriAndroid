@@ -3,6 +3,7 @@ import {
   bootstrapApp,
   exportConfiguration,
   getDisplayHazards,
+  getEnabledPrivilegedBackends,
   getPrivilegedBackend,
   importConfiguration,
   loadProject,
@@ -272,6 +273,24 @@ describe("virtual display fullscreen orientation", () => {
 describe("privileged backend selection", () => {
   beforeEach(() => {
     invoke.mockReset();
+  });
+
+  it.each([
+    { enabled: ["shizuku", "root"] },
+    { enabled: ["root"] },
+    { enabled: ["shizuku"] },
+  ])("returns the APK's enabled modes ($enabled)", async ({ enabled }) => {
+    invoke.mockResolvedValueOnce(enabled);
+
+    await expect(getEnabledPrivilegedBackends()).resolves.toEqual(enabled);
+    expect(invoke).toHaveBeenCalledWith("get_enabled_privileged_backends");
+  });
+
+  it("propagates errors reading the enabled modes", async () => {
+    const error = new Error("Android bridge unavailable");
+    invoke.mockRejectedValueOnce(error);
+
+    await expect(getEnabledPrivilegedBackends()).rejects.toBe(error);
   });
 
   it("reads and switches the selected privileged backend", async () => {

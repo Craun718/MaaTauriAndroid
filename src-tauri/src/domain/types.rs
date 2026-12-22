@@ -25,12 +25,26 @@ pub struct Project {
     pub metadata: ProjectMetadata,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ControllerSpec {
+    #[default]
+    AndroidNative,
+    Custom {
+        library: String,
+        #[serde(default)]
+        config: serde_json::Map<String, Value>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControllerDefinition {
     pub name: String,
     pub label: String,
     pub controller_type: String,
+    #[serde(default)]
+    pub spec: ControllerSpec,
     pub raw: Value,
 }
 

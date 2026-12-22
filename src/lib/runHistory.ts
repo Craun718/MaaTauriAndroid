@@ -131,3 +131,46 @@ export function formatRunHistoryDay(
     day: "numeric",
   }).format(new Date(startedAtUnixMs));
 }
+
+export interface PipelineTransition {
+  taskId: number;
+  parentTaskId?: number;
+  from: string;
+  to: string;
+  reason: string;
+}
+
+/** Extracts MaaFramework v6.0 node-transition traces attached to failure events. */
+export function extractPipelineTransitions(
+  data?: Record<string, unknown>,
+): PipelineTransition[] {
+  const raw = data?.pipelineTransitions;
+  if (!Array.isArray(raw)) return [];
+  const transitions: PipelineTransition[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record.taskId !== "number" ||
+      !Number.isFinite(record.taskId) ||
+      typeof record.from !== "string" ||
+      typeof record.to !== "string" ||
+      typeof record.reason !== "string"
+    ) {
+      continue;
+    }
+    const parentTaskId =
+      typeof record.parentTaskId === "number" &&
+      Number.isFinite(record.parentTaskId)
+        ? record.parentTaskId
+        : undefined;
+    transitions.push({
+      taskId: record.taskId,
+      ...(parentTaskId != null ? { parentTaskId } : {}),
+      from: record.from,
+      to: record.to,
+      reason: record.reason,
+    });
+  }
+  return transitions;
+}

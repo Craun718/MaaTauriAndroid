@@ -82,7 +82,7 @@ def normalize_relative_path(value: str) -> PurePosixPath:
     return PurePosixPath(*parts)
 
 
-def first_resource_path(interface: dict[str, Any]) -> PurePosixPath:
+def first_resource_path(interface: dict[str, Any]) -> PurePosixPath | None:
     resources = interface.get("resource", [])
     if not isinstance(resources, list):
         raise TypeError("interface.resource must be a list")
@@ -97,7 +97,15 @@ def first_resource_path(interface: dict[str, Any]) -> PurePosixPath:
         for path in paths:
             if isinstance(path, str) and path.strip():
                 return normalize_relative_path(path)
-    raise RuntimeError("interface does not declare a resource path")
+    return None
+
+
+def has_ncnn_models(destination: Path, resource_path: PurePosixPath) -> bool:
+    model_dir = destination / resource_path / "model"
+    return model_dir.is_dir() and any(
+        path.is_file() and path.name.endswith(".ncnn.param")
+        for path in model_dir.rglob("*")
+    )
 
 
 def run_configure_script(script: Path, *, cwd: Path) -> None:
@@ -111,7 +119,11 @@ def prepare_models(project: Path) -> None:
         run_configure_script(configure, cwd=project)
 
 
-def copy_common_ocr(project: Path, interface_path: Path, destination: Path) -> None:
+def copy_common_ocr(
+    project: Path,
+    resource_path: PurePosixPath,
+    destination: Path,
+) -> None:
     common_ocr = project / "assets" / "MaaCommonAssets" / "OCR"
     if not common_ocr.is_dir():
         return
@@ -124,7 +136,6 @@ def copy_common_ocr(project: Path, interface_path: Path, destination: Path) -> N
     if not sources:
         raise RuntimeError(f"no zh_cn OCR model found under {common_ocr}")
 
-    resource_path = first_resource_path(read_interface(interface_path))
     target = destination / resource_path / "model" / "ocr"
     if target.exists():
         shutil.rmtree(target)
@@ -186,7 +197,9 @@ def assemble_assets_layout(project: Path) -> Path:
         else:
             shutil.copy2(child, destination / child.name)
 
-    copy_common_ocr(project, interface_path, destination)
+    resource_path = first_resource_path(interface)
+    if resource_path is not None and not has_ncnn_models(destination, resource_path):
+        copy_common_ocr(project, resource_path, destination)
     copy_tree(agent, destination / "agent")
 
     for name in METADATA_FILES:

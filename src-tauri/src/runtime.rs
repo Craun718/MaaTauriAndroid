@@ -743,6 +743,7 @@ fn display_relative_path(project_root: &str, path: &Path) -> String {
 /// MaaFramework's NCNN backend is an all-or-nothing switch for both neural
 /// network recognition and OCR, so the first `.ncnn.param` file anywhere under
 /// a resource's `model/` tree selects it for that resource.
+#[cfg(not(target_os = "android"))]
 fn detect_inference_backend(project_root: &str, paths: &[&str]) -> InferenceBackend {
     for path in paths {
         let model_dir = resource_path(project_root, path).join("model");
@@ -766,6 +767,17 @@ fn detect_inference_backend(project_root: &str, paths: &[&str]) -> InferenceBack
     InferenceBackend::OnnxRuntime
 }
 
+#[cfg(target_os = "android")]
+fn detect_inference_backend(_project_root: &str, _paths: &[&str]) -> InferenceBackend {
+    if env!("MTA_INFERENCE_BACKEND") == "ncnn" {
+        InferenceBackend::Ncnn {
+            trigger: "Android build configuration".to_owned(),
+        }
+    } else {
+        InferenceBackend::OnnxRuntime
+    }
+}
+
 fn matching_attached_resource_paths(
     resource: &ResourceDefinition,
     controllers: &[ControllerDefinition],
@@ -787,16 +799,11 @@ fn is_ocr_ncnn_param(model_dir: &Path, param_path: &Path) -> bool {
     let Ok(relative) = param_path.strip_prefix(model_dir) else {
         return false;
     };
-    let components = relative
-        .components()
-        .map(|component| component.as_os_str())
-        .collect::<Vec<_>>();
-    matches!(
-        components.as_slice(),
-        [dir, file]
-            if dir.to_str() == Some("ocr")
-                && matches!(file.to_str(), Some("det.ncnn.param" | "rec.ncnn.param"))
-    )
+    relative.starts_with("ocr")
+        && matches!(
+            relative.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("det.ncnn.param" | "rec.ncnn.param")
+        )
 }
 
 fn validate_ncnn_sidecar(
@@ -858,11 +865,18 @@ fn validate_ncnn_sidecar(
 fn validate_non_ocr_ncnn_models(project_root: &str, paths: &[&str]) -> Result<(), RuntimeError> {
     for path in paths {
         let model_dir = resource_path(project_root, path).join("model");
-        for entry in walkdir::WalkDir::new(&model_dir)
+        let models = walkdir::WalkDir::new(&model_dir)
             .sort_by_file_name()
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+            .into_iter();
+        #[cfg(target_os = "android")]
+        let models = models.filter_entry(|entry| {
+            entry.depth() != 1
+                || matches!(
+                    entry.file_name().to_str(),
+                    Some("ocr" | "detect" | "classify")
+                )
+        });
+        for entry in models.filter_map(Result::ok) {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -873,9 +887,7 @@ fn validate_non_ocr_ncnn_models(project_root: &str, paths: &[&str]) -> Result<()
                 continue;
             };
             let param_path = entry.path();
-            if is_ocr_ncnn_param(&model_dir, param_path) {
-                continue;
-            }
+            let ocr = is_ocr_ncnn_param(&model_dir, param_path);
             let Some(parent) = param_path.parent() else {
                 continue;
             };
@@ -886,7 +898,7 @@ fn validate_non_ocr_ncnn_models(project_root: &str, paths: &[&str]) -> Result<()
             if !bin_path.is_file() {
                 missing.push(format!("{stem}.ncnn.bin"));
             }
-            if !json_path.is_file() {
+            if !ocr && !json_path.is_file() {
                 missing.push(format!("{stem}.ncnn.json"));
             }
             if !missing.is_empty() {
@@ -895,7 +907,9 @@ fn validate_non_ocr_ncnn_models(project_root: &str, paths: &[&str]) -> Result<()
                     missing.join(", ")
                 )));
             }
-            validate_ncnn_sidecar(project_root, &json_path, true)?;
+            if !ocr || json_path.is_file() {
+                validate_ncnn_sidecar(project_root, &json_path, !ocr)?;
+            }
         }
     }
     Ok(())
@@ -911,6 +925,14 @@ pub fn validate_ocr_models(
     controllers: &[ControllerDefinition],
 ) -> Result<(), RuntimeError> {
     for resource in resources {
+        #[cfg(target_os = "android")]
+        if !resource.controllers.is_empty()
+            && !controllers
+                .iter()
+                .any(|controller| resource.controllers.contains(&controller.name))
+        {
+            continue;
+        }
         let attached_paths = matching_attached_resource_paths(resource, controllers);
         let paths = resource
             .paths
@@ -949,7 +971,8 @@ pub fn validate_ocr_models(
                 InferenceBackend::OnnxRuntime => String::new(),
             };
             return Err(RuntimeError::OcrModelIncomplete(format!(
-                "{directories} is missing {}{hint}",
+                "resource '{}' at {directories} is missing {}{hint}",
+                resource.name,
                 missing_files.join(", "),
             )));
         }
@@ -1474,10 +1497,9 @@ pub fn create_session(
 
     let resource = Resource::new()?;
 
-    // The inference backend is locked once resource loading starts, so NCNN
-    // must be selected before the first `post_bundle`. Attached resource
-    // bundles are loaded into the same resource, so their model trees also
-    // participate in backend selection.
+    // Apply NCNN before the first post_bundle locks MaaFramework's provider.
+    // Android uses the configured build backend. Desktop checks the resource
+    // and controller attachments against the loaded framework.
     let attached_paths = controller_attach_resource_paths(&resolved.controller);
     let resource_paths = resolved
         .resource

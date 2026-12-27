@@ -34,6 +34,9 @@ jobs:
           filters: |
             common:
               - 'scripts/build-resource.py'
+              - 'scripts/build_maafw.py'
+              - 'scripts/maafw/**'
+              - 'src-tauri/build.rs'
               - 'scripts/prepare-pi.py'
               - 'scripts/prepare-maaend.py'
               - 'scripts/pack_compiled_agent.py'
@@ -122,8 +125,8 @@ jobs:
       # why the selection stays narrow.
       - run: pip install ruff==0.16.2
       - run: ruff check .
-      - name: Check agent core packaging logic
-        run: python -m unittest discover -s scripts -p 'test_agent_core.py'
+      - name: Check packaging logic
+        run: python -m unittest discover -s scripts -p 'test_*.py'
 
   android-rust:
     needs: frontend
@@ -190,9 +193,105 @@ jobs:
         working-directory: src-tauri/gen/android/buildSrc
         run: ../gradlew test
 
+  maafw-android:
+    needs: changes
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.android == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+        backend: [onnx, ncnn]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager --install "ndk;29.0.14206865"
+      - uses: actions/cache@v6
+        with:
+          path: .cache/maafw-android
+          key: maafw-android-ndk29.0.14206865-${{ matrix.abi }}-${{ matrix.backend }}-${{ hashFiles('.maafwversion', 'scripts/build_maafw.py', 'scripts/maafw/**') }}
+      - run: sudo apt-get install -y ninja-build
+      - name: Build and verify MaaFramework
+        id: maafw
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          directory="$(python3 scripts/build_maafw.py --abi "${{ matrix.abi }}" --backend "${{ matrix.backend }}")"
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: maafw-android-${{ matrix.backend }}-${{ matrix.abi }}
+          path: ${{ steps.maafw.outputs.directory }}
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  android-inference-packaging:
+    needs: [frontend, maafw-android]
+    if: needs.frontend.result == 'success' && needs.maafw-android.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: dist/
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'maafw-android-*-arm64-v8a'
+          path: .cache/smoke-maafw/
+      - name: Package and verify both backends in the same checkout
+        run: |
+          sdkmanager --install "ndk;29.0.14206865" "platforms;android-37.0" "cmake;3.22.1"
+          ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          export NDK_HOME="$ANDROID_NDK_HOME"
+          version="$(cat .maafwversion)"
+          pnpm install --frozen-lockfile
+          for backend in onnx ncnn; do
+            destination=".cache/maafw-android/$version/$backend"
+            mkdir -p "$destination"
+            mv ".cache/smoke-maafw/maafw-android-$backend-arm64-v8a" "$destination/arm64-v8a"
+            MTA_INFERENCE_BACKEND="$backend" pnpm tauri android build --target aarch64 --apk --debug --split-per-abi
+            apk_dir="src-tauri/gen/android/app/build/outputs/apk"
+            apk="$(find "$apk_dir" -name 'app-arm64-debug.apk' -print -quit)"
+            test -n "$apk"
+            python3 scripts/build_maafw.py --backend "$backend" --verify-apk "$apk"
+          done
+
   m9a-android:
-    needs: [changes, android-gradle]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.m9a == 'true') && needs.android-gradle.result == 'success'
+    needs: [changes, android-gradle, maafw-android]
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.m9a == 'true') && needs.android-gradle.result == 'success' && needs.maafw-android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -234,6 +333,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
+      - name: Read the resource inference backend
+        id: inference
+        run: |
+          backend="$(python3 scripts/build_maafw.py --profile resource/m9a.toml --print-backend)"
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
+          path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -327,6 +436,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm tauri android build --target "$TAURI_ANDROID_TARGET" --apk --debug --split-per-abi
+          while IFS= read -r -d '' apk; do
+            python3 scripts/build_maafw.py --abi "$ANDROID_ABI" \
+              --profile resource/m9a.toml --verify-apk "$apk"
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
 
       - name: Run app unit tests
         working-directory: src-tauri/gen/android
@@ -364,8 +477,8 @@ jobs:
           if-no-files-found: error
 
   narutomobile-android:
-    needs: [changes, android-gradle]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.narutomobile == 'true') && needs.android-gradle.result == 'success'
+    needs: [changes, android-gradle, maafw-android]
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.narutomobile == 'true') && needs.android-gradle.result == 'success' && needs.maafw-android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -404,6 +517,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
+      - name: Read the resource inference backend
+        id: inference
+        run: |
+          backend="$(python3 scripts/build_maafw.py --profile resource/narutomobile.toml --print-backend)"
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
+          path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -476,6 +599,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm tauri android build --target "$TAURI_ANDROID_TARGET" --apk --debug --split-per-abi
+          while IFS= read -r -d '' apk; do
+            python3 scripts/build_maafw.py --abi "$ANDROID_ABI" \
+              --profile resource/narutomobile.toml --verify-apk "$apk"
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
 
       # Rename the runtime ZIP and the APKs so every downloadable file names the
       # commit it was built from. This runs after the Gradle build: the profile
@@ -507,8 +634,8 @@ jobs:
           if-no-files-found: error
 
   maapvz-android:
-    needs: [changes, android-gradle]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.maapvz == 'true') && needs.android-gradle.result == 'success'
+    needs: [changes, android-gradle, maafw-android]
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.maapvz == 'true') && needs.android-gradle.result == 'success' && needs.maafw-android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -547,6 +674,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
+      - name: Read the resource inference backend
+        id: inference
+        run: |
+          backend="$(python3 scripts/build_maafw.py --profile resource/maapvz.toml --print-backend)"
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
+          path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -620,6 +757,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm tauri android build --target "$TAURI_ANDROID_TARGET" --apk --debug --split-per-abi
+          while IFS= read -r -d '' apk; do
+            python3 scripts/build_maafw.py --abi "$ANDROID_ABI" \
+              --profile resource/maapvz.toml --verify-apk "$apk"
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
 
       # Rename the runtime ZIP and the APKs so every downloadable file names the
       # commit it was built from. This runs after the Gradle build: the profile
@@ -651,8 +792,8 @@ jobs:
           if-no-files-found: error
 
   maaend-android:
-    needs: [changes, android-gradle]
-    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.maaend == 'true') && needs.android-gradle.result == 'success'
+    needs: [changes, android-gradle, maafw-android]
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.maaend == 'true') && needs.android-gradle.result == 'success' && needs.maafw-android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -695,6 +836,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.ANDROID_RUST_TARGET }}
+      - name: Read the resource inference backend
+        id: inference
+        run: |
+          backend="$(python3 scripts/build_maafw.py --profile resource/maaend.toml --print-backend)"
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
+          path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -867,6 +1018,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm tauri android build --target "$TAURI_ANDROID_TARGET" --apk --debug --split-per-abi
+          while IFS= read -r -d '' apk; do
+            python3 scripts/build_maafw.py --abi "$ANDROID_ABI" \
+              --profile resource/maaend.toml --verify-apk "$apk"
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
 
       - name: Run app unit tests
         working-directory: src-tauri/gen/android

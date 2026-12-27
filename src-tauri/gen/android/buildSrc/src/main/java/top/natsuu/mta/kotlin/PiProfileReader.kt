@@ -16,13 +16,24 @@ data class PiProfile(
     val resourceId: String,
     val mirrorchyanRid: String?,
     val appName: String?,
-    val maaDir: String,
+    val maaDir: String?,
+    val inferenceBackend: InferenceBackend,
     val agent: AgentProfile?,
     val signing: SigningProfile?,
     val virtualDisplayOrientation: VirtualDisplayOrientation,
     val enableRoot: Boolean,
     val enableShizuku: Boolean,
 )
+
+enum class InferenceBackend(val id: String, val library: String) {
+    ONNX("onnx", "onnxruntime"),
+    NCNN("ncnn", "ncnn");
+
+    companion object {
+        fun parse(value: Any?): InferenceBackend = entries.firstOrNull { it.id == value }
+            ?: throw IllegalArgumentException("inference_backend must be onnx or ncnn, got $value")
+    }
+}
 
 enum class VirtualDisplayOrientation {
     Landscape,
@@ -88,7 +99,8 @@ object PiProfileReader {
             resourceId = resourceId(result),
             mirrorchyanRid = optionalMirrorchyanRid(result),
             appName = optionalString(result, "app_name"),
-            maaDir = result.getString("maa_dir") ?: "vendor/maa/android",
+            maaDir = result.getString("maa_dir"),
+            inferenceBackend = InferenceBackend.parse(result.get("inference_backend") ?: "onnx"),
             agent = agent,
             signing = signing,
             virtualDisplayOrientation = virtualDisplayOrientation(result),

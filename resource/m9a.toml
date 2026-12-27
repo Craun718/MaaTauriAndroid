@@ -17,7 +17,7 @@ mirrorchyan_rid = "M9A"
 
 app_name = "M9A"
 
-maa_dir = "vendor/maa/android"
+inference_backend = "onnx"
 
 # data/ 是 Agent 直接读取的协议外目录，显式加入 pi_include。
 pi_include = ["data"]

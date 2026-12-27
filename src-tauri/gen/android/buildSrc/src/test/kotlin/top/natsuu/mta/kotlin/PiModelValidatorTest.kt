@@ -52,7 +52,7 @@ class PiModelValidatorTest {
             ),
         )
 
-        assertTrue(PiModelValidator.validate(root).isEmpty())
+        assertTrue(PiModelValidator.validate(root, InferenceBackend.ONNX).isEmpty())
     }
 
     @Test
@@ -66,11 +66,11 @@ class PiModelValidatorTest {
             ),
         )
 
-        assertTrue(PiModelValidator.validate(root).isEmpty())
+        assertTrue(PiModelValidator.validate(root, InferenceBackend.NCNN).isEmpty())
     }
 
     @Test
-    fun reportsMissingRequiredOcrFilesWithTrigger() {
+    fun reportsMissingRequiredOcrFilesForConfiguredBackend() {
         val root = project(
             minimal(),
             mapOf(
@@ -81,9 +81,8 @@ class PiModelValidatorTest {
             ),
         )
 
-        val errors = PiModelValidator.validate(root)
-        assertTrue(errors.any { it.contains("det.ncnn.param") && it.contains("yolo.ncnn.param") })
-        assertTrue(errors.any { it.contains("no ONNX fallback") })
+        val errors = PiModelValidator.validate(root, InferenceBackend.NCNN)
+        assertTrue(errors.any { it.contains("det.ncnn.param") && it.contains("base") })
     }
 
     @Test
@@ -94,7 +93,7 @@ class PiModelValidatorTest {
                 "resource/base/model/ocr/det.ncnn.json" to """{"input_shape":[1,3,48,-1],"options":{"use_fp16_packed":true}}""",
             ),
         )
-        assertTrue(PiModelValidator.validate(ignoredShapeRoot).isEmpty())
+        assertTrue(PiModelValidator.validate(ignoredShapeRoot, InferenceBackend.NCNN).isEmpty())
 
         val root = project(
             minimal(),
@@ -103,7 +102,7 @@ class PiModelValidatorTest {
             ),
         )
 
-        val errors = PiModelValidator.validate(root)
+        val errors = PiModelValidator.validate(root, InferenceBackend.NCNN)
         assertTrue(errors.any { it.contains("det.ncnn.json") && it.contains("use_fp16_packed") })
     }
 
@@ -115,7 +114,7 @@ class PiModelValidatorTest {
                 "resource/base/model/detect/yolo.ncnn.param" to "param",
             ),
         )
-        val missingErrors = PiModelValidator.validate(missingRoot)
+        val missingErrors = PiModelValidator.validate(missingRoot, InferenceBackend.NCNN)
         assertTrue(missingErrors.any { it.contains("yolo.ncnn.bin") && it.contains("yolo.ncnn.json") })
 
         val badShapeRoot = project(
@@ -126,8 +125,40 @@ class PiModelValidatorTest {
                 "resource/base/model/detect/yolo.ncnn.json" to """{"input_shape":[2,3,640,640]}""",
             ),
         )
-        val badShapeErrors = PiModelValidator.validate(badShapeRoot)
+        val badShapeErrors = PiModelValidator.validate(badShapeRoot, InferenceBackend.NCNN)
         assertTrue(badShapeErrors.any { it.contains("input_shape") })
+    }
+
+    @Test
+    fun prunesOnlyFrameworkModelsForTheOtherBackend() {
+        val ocrRoot = "resource/base/model/ocr"
+        val files = completeOcrFiles + mapOf(
+            "$ocrRoot/det.onnx" to "det",
+            "$ocrRoot/rec.onnx" to "rec",
+            "agent/model.onnx" to "agent-owned",
+        )
+        for ((backend, retained, removed) in listOf(
+            Triple(InferenceBackend.ONNX, "rec.onnx", "rec.ncnn.param"),
+            Triple(InferenceBackend.NCNN, "rec.ncnn.param", "rec.onnx"),
+        )) {
+            val root = project(minimal(), files)
+            assertTrue(PiModelValidator.validate(root, backend).isEmpty())
+            PiModelValidator.prune(root, backend)
+            assertTrue(root.resolve("$ocrRoot/$retained").isFile)
+            assertTrue(!root.resolve("$ocrRoot/$removed").exists())
+            assertTrue(root.resolve("$ocrRoot/keys.txt").isFile)
+            assertTrue(root.resolve("agent/model.onnx").isFile)
+        }
+    }
+
+    @Test
+    fun reportsModelsThatHaveNoEquivalentForTheConfiguredBackend() {
+        val root = project(
+            minimal(),
+            completeOcrFiles + mapOf("resource/base/model/detect/yolo.onnx" to "model"),
+        )
+        val errors = PiModelValidator.validate(root, InferenceBackend.NCNN)
+        assertTrue(errors.any { it.contains("base") && it.contains("model/detect/yolo.ncnn.param") })
     }
 
     @Test
@@ -148,7 +179,7 @@ class PiModelValidatorTest {
                 "resource/win32/model/detect/pc.ncnn.param" to "param",
             ),
         )
-        assertTrue(PiModelValidator.validate(root).isEmpty())
+        assertTrue(PiModelValidator.validate(root, InferenceBackend.ONNX).isEmpty())
 
         val splitAdbRoot = project(
             """{
@@ -169,6 +200,6 @@ class PiModelValidatorTest {
                 "resource/adb/model/ocr/keys.txt" to "keys",
             ),
         )
-        assertTrue(PiModelValidator.validate(splitAdbRoot).isEmpty())
+        assertTrue(PiModelValidator.validate(splitAdbRoot, InferenceBackend.NCNN).isEmpty())
     }
 }

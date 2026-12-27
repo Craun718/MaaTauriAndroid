@@ -30,6 +30,9 @@ abstract class PiSyncTask : DefaultTask() {
     abstract val extraEntries: ListProperty<String>
 
     @get:Input
+    abstract val backend: Property<InferenceBackend>
+
+    @get:Input
     @get:Optional
     abstract val mirrorchyanRid: Property<String>
 
@@ -60,16 +63,17 @@ abstract class PiSyncTask : DefaultTask() {
             val rid = mirrorchyanRid.get()
             PiMetadataOverride.mirrorchyanRid(target.resolve(PiPackage.INTERFACE_FILE), rid)
         }
-        val modelErrors = PiModelValidator.validate(target)
+        val modelErrors = PiModelValidator.validate(target, backend.get())
         if (modelErrors.isNotEmpty()) {
             throw GradleException(
                 buildString {
-                    append("the Project Interface contains invalid or incomplete NCNN models:\n")
+                    append("the Project Interface contains invalid or incomplete ${backend.get().id} models:\n")
                     modelErrors.forEach { append("  - ").append(it).append('\n') }
                     append("source: ").append(source.invariantSeparatorsPath)
                 },
             )
         }
+        PiModelValidator.prune(target, backend.get())
     }
 
     private fun copy(from: File, to: File) {

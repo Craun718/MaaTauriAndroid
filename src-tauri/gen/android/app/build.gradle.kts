@@ -8,6 +8,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import com.android.build.api.dsl.ApplicationExtension
 
 import top.natsuu.mta.kotlin.AgentRuntimeZip
+import top.natsuu.mta.kotlin.InferenceBackend
 import top.natsuu.mta.kotlin.PiProfileReader
 import top.natsuu.mta.kotlin.PiLauncherIcon
 import top.natsuu.mta.kotlin.PiSyncTask
@@ -62,7 +63,12 @@ val maaTauriAndroidVersionName = if (piProfile != null) {
 val piAssets = piProfile?.assets
 val maaTauriAndroidResourceId = piProfile?.resourceId ?: "fixture"
 val maaTauriAndroidAppName = piProfile?.appName ?: "MaaTauriAndroid"
-val maaTauriAndroidMaaDir = piProfile?.maaDir ?: "vendor/maa/android"
+val inferenceBackend = piProfile?.inferenceBackend
+    ?: InferenceBackend.parse(providers.environmentVariable("MTA_INFERENCE_BACKEND").orElse("onnx").get())
+val maaFrameworkPinFile = rootProject.file("../../../.maafwversion")
+val maaFrameworkPin = maaFrameworkPinFile.readText().trim()
+val defaultMaaDir = ".cache/maafw-android/$maaFrameworkPin/${inferenceBackend.id}"
+val maaTauriAndroidMaaDir = piProfile?.maaDir ?: defaultMaaDir
 val maaTauriAndroidVirtualDisplayOrientation = piProfile?.virtualDisplayOrientation
     ?: VirtualDisplayOrientation.Landscape
 val maaTauriAndroidMaaDirPath = if (File(maaTauriAndroidMaaDir).isAbsolute) {
@@ -72,15 +78,32 @@ val maaTauriAndroidMaaDirPath = if (File(maaTauriAndroidMaaDir).isAbsolute) {
         .resolve(maaTauriAndroidMaaDir)
         .normalize()
 }
-val maaFrameworkPinFile = rootProject.file("../../../.maafwversion")
-val maaFrameworkPin = maaFrameworkPinFile.readText().trim()
 val maaFrameworkOverride = providers.environmentVariable("MAAFW_VERSION").orNull?.trim().orEmpty()
 require(maaFrameworkOverride.isEmpty() || maaFrameworkOverride == maaFrameworkPin) {
     "APK MaaFramework must match the Rust binding pin $maaFrameworkPin; got $maaFrameworkOverride"
 }
 val maaNativeAbiDir = maaTauriAndroidMaaDirPath.resolve(maaTauriAndroidAbi)
 val maaNativeMarker = maaNativeAbiDir.resolve(".maafw-version")
-val officialNativeLayout = maaTauriAndroidMaaDirPath == rootProject.file("../../../vendor/maa/android").normalize()
+val backendMarker = maaNativeAbiDir.resolve(".inference-backend")
+
+val verifyMaaFramework = tasks.register("verifyMaaFramework") {
+    val instructions = "Run python3 scripts/build_maafw.py --abi $maaTauriAndroidAbi --backend ${inferenceBackend.id}"
+    doLast {
+        require(maaNativeMarker.takeIf { it.isFile }?.readText()?.trim() == maaFrameworkPin &&
+                backendMarker.takeIf { it.isFile }?.readText()?.trim() == inferenceBackend.id &&
+                maaNativeAbiDir.resolve("libMaaFramework.so").isFile &&
+                maaNativeAbiDir.resolve("lib${inferenceBackend.library}.so").isFile) {
+            "Expected MaaFramework $maaFrameworkPin ${inferenceBackend.id} at $maaNativeAbiDir. $instructions"
+        }
+        val onnx = maaNativeAbiDir.resolve("libonnxruntime.so").isFile
+        val fastdeploy = maaNativeAbiDir.resolve("libfastdeploy_ppocr.so").isFile
+        val ncnn = maaNativeAbiDir.resolve("libncnn.so").isFile
+        require(if (inferenceBackend == InferenceBackend.ONNX) onnx && fastdeploy && !ncnn
+                else ncnn && !onnx && !fastdeploy) {
+            "$maaNativeAbiDir must contain only the selected inference backend. $instructions"
+        }
+    }
+}
 // Release signing comes from the packager's `[signing]` profile section so a single
 // publisher keystore keeps upgrade signatures stable across builds; profiles without
 // the section keep the previous behavior.
@@ -117,7 +140,7 @@ fun canonicalJson(value: Any?): String = JsonOutput.toJson(canonicalValue(value)
 val preparePiArchive = if (piProfile != null) {
     // The pack set is resolved from interface.json by PiSyncTask, so a directory rename
     // upstream cannot silently produce an APK whose interface points at missing files.
-    // pi_include can only add to it; there is nothing that prunes it.
+    // pi_include adds project assets. Standard model roots are filtered by the selected backend.
     val syncPiAssets = tasks.register<PiSyncTask>("syncPiAssets") {
         group = "build"
         description = "Resolve the Project Interface pack set from interface.json and sync it"
@@ -130,6 +153,7 @@ val preparePiArchive = if (piProfile != null) {
             ),
         )
         extraEntries.set(piProfile.extraEntries)
+        backend.set(inferenceBackend)
         piProfile.mirrorchyanRid?.let { mirrorchyanRid.set(it) }
         destination.set(piRootDir)
         doLast {
@@ -173,9 +197,9 @@ val prepareAgentRuntime = if (piProfile?.agent != null) {
         inputs.property("abi", maaTauriAndroidAbi)
         inputs.property("maafwVersion", maaFrameworkPin)
         inputs.files(maaNativeMarker)
-        if (officialNativeLayout) {
-            inputs.files(AgentRuntimeZip.agentLibraries.map(maaNativeAbiDir::resolve))
-        }
+        // Legacy agent archives are checked against the upstream Agent libraries.
+        val agentAbiDir = rootProject.file("../../../vendor/maa/android/$maaTauriAndroidAbi")
+        inputs.files(agentAbiDir.resolve(".maafw-version"), AgentRuntimeZip.agentLibraries.map(agentAbiDir::resolve))
         inputs.property("timeoutMs", agentProfile.timeoutMs)
         runtimes.forEach { runtime -> inputs.file(runtime.bundle) }
         inputs.files(piRootDir)
@@ -201,7 +225,9 @@ val prepareAgentRuntime = if (piProfile?.agent != null) {
             require(recordedVersion == null || recordedVersion == maaFrameworkPin) {
                 "APK native libraries record MaaFramework $recordedVersion; run scripts/setup.sh for $maaFrameworkPin"
             }
-            val officialLibraries = maaNativeAbiDir.takeIf { officialNativeLayout && recordedVersion != null }
+            val officialLibraries = agentAbiDir.takeIf {
+                it.resolve(".maafw-version").takeIf { marker -> marker.isFile }?.readText()?.trim() == maaFrameworkPin
+            }
             val descriptorRuntimes = runtimes.mapIndexed { index, runtime ->
                 AgentRuntimeZip.validate(runtime.bundle, maaTauriAndroidAbi, maaFrameworkPin, officialLibraries)
                 val target = packedAgentRoot.resolve("runtime-$index.zip")
@@ -291,6 +317,7 @@ extensions.configure<ApplicationExtension> {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = maaTauriAndroidVersionName
+        buildConfigField("String", "INFERENCE_LIBRARY", "\"${inferenceBackend.library}\"")
         buildConfigField("boolean", "ENABLE_ROOT", (piProfile?.enableRoot ?: true).toString())
         buildConfigField("boolean", "ENABLE_SHIZUKU", (piProfile?.enableShizuku ?: true).toString())
         buildConfigField(
@@ -384,6 +411,10 @@ extensions.configure<ApplicationExtension> {
 
 extensions.configure<com.android.build.api.variant.ApplicationAndroidComponentsExtension> {
     onVariants { variant ->
+        val variantName = variant.name.replaceFirstChar { it.uppercase() }
+        tasks.matching { it.name == "merge${variantName}JniLibFolders" }.configureEach {
+            dependsOn(verifyMaaFramework)
+        }
         if (piProfile != null) {
             variant.sources.assets?.addStaticSourceDirectory(piPackedDir.get().asFile.absolutePath)
             // Generated launcher icons live at the variant level so they
@@ -396,16 +427,14 @@ extensions.configure<com.android.build.api.variant.ApplicationAndroidComponentsE
             // AGP may keep the asset merge up-to-date when only files inside a
             // static source directory change. Declare the generated tree as a
             // task input as well, so Gradle fingerprints its contents directly.
-            val mergeAssetsTaskName =
-                "merge${variant.name.replaceFirstChar { it.uppercase() }}Assets"
+            val mergeAssetsTaskName = "merge${variantName}Assets"
             tasks.matching { it.name == mergeAssetsTaskName }.configureEach {
                 dependsOn(preparePiArchive, prepareAgentRuntime)
                 inputs.dir(piPackedDir)
                     .withPropertyName("piPackedAssets")
                     .withPathSensitivity(PathSensitivity.NONE)
             }
-            val mergeResourcesTaskName =
-                "merge${variant.name.replaceFirstChar { it.uppercase() }}Resources"
+            val mergeResourcesTaskName = "merge${variantName}Resources"
             tasks.matching { it.name == mergeResourcesTaskName }.configureEach {
                 dependsOn(syncPiLauncherIcon)
                 inputs.dir(piLauncherIconResDir)
@@ -424,6 +453,7 @@ kotlin {
 
 rust {
     rootDirRel = "../../../"
+    inferenceBackendId = inferenceBackend.id
 }
 
 dependencies {

@@ -10,6 +10,7 @@ const val TASK_GROUP = "rust"
 
 open class Config {
     lateinit var rootDirRel: String
+    var inferenceBackendId: String = "onnx"
 }
 
 open class RustPlugin : Plugin<Project> {
@@ -105,6 +106,7 @@ open class RustPlugin : Plugin<Project> {
                         group = TASK_GROUP
                         description = "Build dynamic library in $profile mode for $targetArch"
                         rootDirRel = config.rootDirRel
+                        inferenceBackendId = config.inferenceBackendId
                         target = targetName
                         release = profile == "release"
                     }

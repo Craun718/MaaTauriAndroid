@@ -15,7 +15,7 @@ mirrorchyan_rid = "MaaAutoNaruto"
 
 app_name = "MAN"
 
-maa_dir = "vendor/maa/android"
+inference_backend = "onnx"
 
 # 保留上游 Android 打包配方的额外文件；协议没有声明这些路径。
 pi_include = [

@@ -52,9 +52,13 @@ app_name = "Your PI"
 # 可选的虚拟屏方向："landscape" 或 "portrait"。省略时保持 1280x720 横屏。
 virtual_display_orientation = "landscape"
 
-# Optional. Relative paths resolve from the repository root.
-# 可选。相对路径以仓库根为基准。
-maa_dir = "vendor/maa/android"
+# Optional. Select "onnx" (default) or "ncnn" for MaaFramework in this APK.
+# 可选。为此 APK 的 MaaFramework 选择 "onnx"（默认）或 "ncnn"。
+inference_backend = "onnx"
+
+# Optional custom single-backend MaaFramework directory, relative to the repo root.
+# 可选。自备的单后端 MaaFramework 目录，相对路径以仓库根为基准。
+# maa_dir = "/absolute/path/to/maafw-android/onnx"
 
 # Required when interface.json declares agents; omit the whole section when it
 # does not. Each runtime bundle is an Android ZIP containing

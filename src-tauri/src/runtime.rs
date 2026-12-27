@@ -1378,6 +1378,68 @@ pub fn run_result() -> Option<RunResult> {
     RUN_RESULT.lock().expect("run result lock poisoned").clone()
 }
 
+fn ensure_ncnn_openmp_pinned() -> Result<(), String> {
+    // Session creation runs on a temporary Tokio worker. The bridge registers
+    // a root on the Android preparation worker and waits for it before loading.
+    #[cfg(target_os = "android")]
+    if !crate::call_runtime_bridge_boolean("ensureNcnnOpenMpPinned")
+        .map_err(|error| error.to_string())?
+    {
+        return Err("the Android preparation worker could not register an OpenMP root".into());
+    }
+    Ok(())
+}
+
+fn configure_inference_backend(
+    backend: &InferenceBackend,
+    logger: Option<&crate::run_log::RunLogger>,
+    pin_openmp: impl FnOnce() -> Result<(), String>,
+    enable_ncnn: impl FnOnce() -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    use crate::run_log::RunEventKind;
+
+    let (message, data) = match backend {
+        InferenceBackend::Ncnn { trigger } => (
+            format!("Using inference backend: NCNN (CPU) (triggered by {trigger})"),
+            serde_json::json!({"backend": "ncnn", "device": "cpu", "trigger": trigger}),
+        ),
+        InferenceBackend::OnnxRuntime => (
+            "Using inference backend: ONNXRuntime".to_string(),
+            serde_json::json!({"backend": "onnxruntime"}),
+        ),
+    };
+    log::info!("{message}");
+    if let Some(logger) = logger {
+        let _ = logger.append(
+            RunEventKind::Preparing,
+            RunState::Preparing,
+            message,
+            None,
+            Some(data),
+        );
+    }
+
+    if matches!(backend, InferenceBackend::Ncnn { .. }) {
+        if let Err(error) = pin_openmp() {
+            let warning = format!(
+                "Failed to pin NCNN OpenMP runtime ({error}). Continuing without protection."
+            );
+            log::warn!("{warning}");
+            if let Some(logger) = logger {
+                let _ = logger.append(
+                    RunEventKind::Warning,
+                    RunState::Preparing,
+                    warning,
+                    None,
+                    None,
+                );
+            }
+        }
+        enable_ncnn()?;
+    }
+    Ok(())
+}
+
 pub fn create_session(
     execution_id: &str,
     project_root: &str,
@@ -1424,47 +1486,18 @@ pub fn create_session(
         .map(String::as_str)
         .chain(attached_paths.iter().map(String::as_str))
         .collect::<Vec<_>>();
-    match detect_inference_backend(project_root, &resource_paths) {
-        InferenceBackend::Ncnn { trigger } => {
-            let message = format!("Using inference backend: NCNN (CPU) (triggered by {trigger})");
-            log::info!("{message}");
-            if let Some(logger) = crate::run_log::latest_global() {
-                if logger.execution_id() == execution_id {
-                    let _ = logger.append(
-                        crate::run_log::RunEventKind::Preparing,
-                        RunState::Preparing,
-                        message,
-                        None,
-                        Some(serde_json::json!({
-                            "backend": "ncnn",
-                            "device": "cpu",
-                            "trigger": trigger,
-                        })),
-                    );
-                }
-            }
+    configure_inference_backend(
+        &detect_inference_backend(project_root, &resource_paths),
+        crate::run_log::latest_global()
+            .as_deref()
+            .filter(|logger| logger.execution_id() == execution_id),
+        ensure_ncnn_openmp_pinned,
+        || {
             resource.use_ncnn().map_err(|error| {
                 RuntimeError::Maa(format!("failed to enable NCNN backend: {error}"))
-            })?;
-        }
-        InferenceBackend::OnnxRuntime => {
-            let message = "Using inference backend: ONNXRuntime";
-            log::info!("{message}");
-            if let Some(logger) = crate::run_log::latest_global() {
-                if logger.execution_id() == execution_id {
-                    let _ = logger.append(
-                        crate::run_log::RunEventKind::Preparing,
-                        RunState::Preparing,
-                        message,
-                        None,
-                        Some(serde_json::json!({
-                            "backend": "onnxruntime",
-                        })),
-                    );
-                }
-            }
-        }
-    }
+            })
+        },
+    )?;
 
     let agent_session = match agent {
         Some(prepared) if !prepared.descriptor.runtimes.is_empty() => {
@@ -2521,6 +2554,73 @@ mod tests {
                 "attach_resource_path": paths,
             }),
         }
+    }
+
+    #[test]
+    fn ncnn_pinning_precedes_configuration_and_only_failures_warn() {
+        use crate::run_log::{RunEventKind, RunLogger};
+
+        let root = tempfile::tempdir().unwrap();
+        let backend = InferenceBackend::Ncnn {
+            trigger: "attached/model/detect/yolo.ncnn.param".into(),
+        };
+        for (id, pin_result) in [
+            ("failed", Err("bridge unavailable".into())),
+            ("pinned", Ok(())),
+        ] {
+            let logger = RunLogger::create(root.path(), id, 1).unwrap();
+            let calls = std::cell::RefCell::new(Vec::new());
+            configure_inference_backend(
+                &backend,
+                Some(&logger),
+                || {
+                    calls.borrow_mut().push("pin");
+                    pin_result
+                },
+                || {
+                    calls.borrow_mut().push("enable");
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            assert_eq!(calls.into_inner(), ["pin", "enable"]);
+            let events = crate::run_history::read(root.path(), id).unwrap();
+            assert_eq!(events[0].kind, RunEventKind::Preparing);
+            assert_eq!(events[0].data.as_ref().unwrap()["backend"], "ncnn");
+            if id == "failed" {
+                assert_eq!(events.len(), 2);
+                assert_eq!(events[1].kind, RunEventKind::Warning);
+                assert_eq!(events[1].state, RunState::Preparing);
+                assert!(events[1].message.contains("bridge unavailable"));
+            } else {
+                assert_eq!(events.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn ncnn_option_errors_still_fail_session_preparation() {
+        let result = configure_inference_backend(
+            &InferenceBackend::Ncnn {
+                trigger: "model".into(),
+            },
+            None,
+            || Err("pin failed".into()),
+            || Err(RuntimeError::Maa("option rejected".into())),
+        );
+        assert!(matches!(result, Err(RuntimeError::Maa(message)) if message == "option rejected"));
+    }
+
+    #[test]
+    fn onnx_skips_openmp_and_ncnn_options() {
+        configure_inference_backend(
+            &InferenceBackend::OnnxRuntime,
+            None,
+            || panic!("ONNX must skip OpenMP registration"),
+            || panic!("ONNX must keep the default provider"),
+        )
+        .unwrap();
     }
 
     #[test]

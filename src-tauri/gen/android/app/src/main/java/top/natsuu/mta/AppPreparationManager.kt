@@ -26,6 +26,11 @@ object AppPreparationManager {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "mta-app-preparation").apply { isDaemon = true }
         }
+    private val ncnnOpenMpPin = NcnnOpenMpPin(
+        executor = executor,
+        pin = { RuntimeBridge.nativePinNcnnOpenMp() },
+        onFailure = { Log.w(TAG, "Could not pin NCNN OpenMP on the preparation worker", it) },
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -80,6 +85,8 @@ object AppPreparationManager {
     }
 
     fun isProjectReady(): Boolean = projectReady
+
+    fun ensureNcnnOpenMpPinned(): Boolean = ncnnOpenMpPin.ensurePinned()
 
     private fun prepare(context: Context) {
         var currentStage = "checkingInstallation"

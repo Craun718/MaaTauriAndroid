@@ -150,6 +150,7 @@ MaaFramework `v6.0.0-beta.3` 的 Android NCNN 后端**仅支持 CPU 推理**（�
 - 若上游资源的 `model/` 目录下已包含 `*.ncnn.param`，`scripts/prepare-pi.py` 会跳过 `copy_common_ocr()`，避免 `assets/MaaCommonAssets/OCR` 覆盖或干扰 NCNN 资源。
 - `PiSyncTask`（`PiModelValidator`）会在构建期校验 NCNN 模型完整性与 `.ncnn.json` 格式，缺失必备文件或 `input_shape` / `options.use_fp16_*` 非法会直接中断打包；Android 启动/重载时 `runtime::validate_ocr_models` 会执行同一套校验。
 - 运行时可从应用运行日志确认实际后端（`Using inference backend: NCNN (CPU) (triggered by ...)` 或 `Using inference backend: ONNXRuntime`），也可在 `maafw.log` 中核对 `Using NCNN CPU` / `Using NCNN CPU for OCR`。
+- 首次选用 NCNN 时，MTA 会在常驻准备线程上注册 OpenMP 根线程，避免重建 Tasker 时触发静态链接的 OpenMP 运行时反复关闭和初始化。成功后应用日志会记录 `Pinned NCNN OpenMP runtime on mta-app-preparation`，同一准备线程只记录一次。若运行日志出现 `Failed to pin NCNN OpenMP runtime`，本轮会继续使用 NCNN，仍有原生崩溃风险。下次选用 NCNN 时会重试尚未成功的注册。
 
 ## Agent
 

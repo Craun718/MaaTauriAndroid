@@ -711,6 +711,12 @@ object RuntimeBridge {
     }
 
     @JvmStatic
+    fun ensureNcnnOpenMpPinned(): Boolean = AppPreparationManager.ensureNcnnOpenMpPinned()
+
+    @JvmStatic
+    external fun nativePinNcnnOpenMp(): Boolean
+
+    @JvmStatic
     fun detachControlClient(client: ControlServiceClient) {
         if (controlClient === client) {
             controlClient = null

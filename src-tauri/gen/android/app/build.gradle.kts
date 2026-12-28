@@ -95,6 +95,9 @@ val verifyMaaFramework = tasks.register("verifyMaaFramework") {
                 maaNativeAbiDir.resolve("lib${inferenceBackend.library}.so").isFile) {
             "Expected MaaFramework $maaFrameworkPin ${inferenceBackend.id} at $maaNativeAbiDir. $instructions"
         }
+        require(maaNativeAbiDir.resolve("libopencv_world4.so").isFile) {
+            "MaaFramework distribution is missing libopencv_world4.so at $maaNativeAbiDir. $instructions"
+        }
         val onnx = maaNativeAbiDir.resolve("libonnxruntime.so").isFile
         val fastdeploy = maaNativeAbiDir.resolve("libfastdeploy_ppocr.so").isFile
         val ncnn = maaNativeAbiDir.resolve("libncnn.so").isFile

@@ -46,6 +46,11 @@ class MaaFrameworkBackendTests(unittest.TestCase):
 
             with patch("build_maafw.subprocess.check_output", side_effect=dependencies):
                 verify(root, "ncnn", readelf)
+                opencv = root / "libopencv_world4.so"
+                opencv.unlink()
+                with self.assertRaisesRegex(ValueError, "missing libraries.*libopencv_world4"):
+                    verify(root, "ncnn", readelf)
+                opencv.touch()
                 (root / "libonnxruntime.so").touch()
                 with self.assertRaisesRegex(ValueError, "unexpected libraries.*libonnxruntime"):
                     verify(root, "ncnn", readelf)

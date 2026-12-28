@@ -27,7 +27,9 @@ BACKEND_LIBRARIES = {
     "onnx": {"libonnxruntime.so", "libfastdeploy_ppocr.so"},
     "ncnn": {"libncnn.so"},
 }
-REQUIRED_LIBRARIES = {"libMaaFramework.so", "libMaaUtils.so", "libMaaAndroidNativeControlUnit.so"}
+REQUIRED_LIBRARIES = {
+    "libMaaFramework.so", "libMaaUtils.so", "libMaaAndroidNativeControlUnit.so", "libopencv_world4.so",
+}
 NEEDED = re.compile(r"\(NEEDED\).*?\[([^\]]+)\]")
 
 
@@ -126,7 +128,7 @@ def build_distribution(destination: Path, abi: str, backend: str, ndk: Path) -> 
             f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build/cmake/android.toolchain.cmake'}",
             f"-DANDROID_ABI={abi}", "-DANDROID_PLATFORM=android-23",
             f"-DMAADEPS_TRIPLET=maa-{triplet}", "-DCMAKE_BUILD_TYPE=Release",
-            f"-DMAA_HASH_VERSION={VERSION}", f"-DWITH_NCNN={enabled}",
+            f"-DMAA_HASH_VERSION={VERSION}", "-DWITH_IOS_CONTROLLER=OFF", f"-DWITH_NCNN={enabled}",
             f"-DMAA_NCNN_ONLY={enabled}",
         ], cwd=work)
         run(["cmake", "--build", str(build_dir)], cwd=work)

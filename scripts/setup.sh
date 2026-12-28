@@ -18,6 +18,8 @@ echo
 
 python3 "${SCRIPT_DIR}/build_maafw.py" --abi "${ABI}" --backend "${BACKEND}"
 echo
+"${SCRIPT_DIR}/fetch-maafw.sh" "${ABI}"
+echo
 
 echo "==> Resource projects are selected by the resource APK jobs in CI."
 echo "==> CI clones each pinned project and builds its runtime."

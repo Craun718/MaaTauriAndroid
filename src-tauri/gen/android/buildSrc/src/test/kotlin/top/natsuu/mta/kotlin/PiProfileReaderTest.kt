@@ -49,10 +49,22 @@ class PiProfileReaderTest {
         assertTrue(result.enableRoot)
         assertTrue(result.enableShizuku)
         assertEquals("../vendor/maa/android", result.maaDir)
+        assertEquals(InferenceBackend.ONNX, result.inferenceBackend)
         val agent = requireNotNull(result.agent)
         assertEquals(20_000L, agent.timeoutMs)
         assertEquals(bundle.canonicalFile, agent.runtimes.single().bundle)
         assertEquals("PYTHONHOME={bundle}/python", agent.runtimes.single().env.entries.single().toString())
+    }
+
+    @Test
+    fun readsOnlyValidInferenceBackends() {
+        val profile = temporaryFolder.newFile("inference.toml")
+        profile.writeText("pi_assets = \".\"\ninference_backend = \"ncnn\"")
+        assertEquals(InferenceBackend.NCNN, PiProfileReader.read(profile).inferenceBackend)
+
+        profile.writeText("pi_assets = \".\"\ninference_backend = \"both\"")
+        val error = runCatching { PiProfileReader.read(profile) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("inference_backend"))
     }
 
     @Test

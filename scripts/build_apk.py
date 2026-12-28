@@ -18,6 +18,7 @@ import tomllib
 from pathlib import Path
 
 from agent_runtime_versions import validate_runtime_zip
+from build_maafw import backend_for_profile, readelf_for, verify_apk
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENT_CORE_PY = "3.13.15"
@@ -113,6 +114,7 @@ def build(args: argparse.Namespace) -> None:
     if not profile.is_file():
         die(f"profile not found: {profile}")
     profile_dir = profile.parent
+    backend = backend_for_profile(profile)
 
     resource_id, bundle_templates = read_profile(profile)
     project_dir = profile_dir / resource_id
@@ -147,14 +149,23 @@ def build(args: argparse.Namespace) -> None:
     if not android_home.is_dir():
         die("ANDROID_HOME is not set or does not exist")
     ndk_dir = pick_ndk(android_home)
-    toolchain = ndk_dir / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
+    readelf = readelf_for(ndk_dir)
+    toolchain = readelf.parent
 
     ensure_rust_target(rust_target)
 
     # --- 1/4 MaaFramework ------------------------------------------------------
 
-    log(f"==> [1/4] Fetching MaaFramework {maafw_version} ({args.abi})…")
-    run([str(REPO_ROOT / "scripts" / "fetch-maafw.sh"), args.abi])
+    log(f"==> [1/4] Building MaaFramework {maafw_version} ({args.abi}, {backend})…")
+    build_env = {**os.environ, "ANDROID_NDK_HOME": str(ndk_dir), "MTA_INFERENCE_BACKEND": backend}
+    run([
+        sys.executable, str(REPO_ROOT / "scripts" / "build_maafw.py"),
+        "--abi", args.abi, "--profile", str(profile),
+    ], env=build_env)
+
+    if runtime_zips:
+        # Gradle uses the upstream copies to verify legacy Agent ZIPs.
+        run([str(REPO_ROOT / "scripts" / "fetch-maafw.sh"), args.abi])
 
     # --- 1.5/4 agent core ------------------------------------------------------
 
@@ -177,7 +188,7 @@ def build(args: argparse.Namespace) -> None:
 
     if not args.skip_runtime and runtime_zip is not None:
         log(f"==> [2/4] Building agent runtime ({args.abi})…")
-        run(["python3", str(REPO_ROOT / "scripts" / "prepare-pi.py"), str(project_dir)])
+        run(["python3", str(REPO_ROOT / "scripts" / "prepare-pi.py"), str(project_dir)], env=build_env)
         runtime_cmd = [
             sys.executable, str(REPO_ROOT / "scripts" / "build-agent-runtime.py"),
             "--project-dir", str(project_dir),
@@ -203,7 +214,7 @@ def build(args: argparse.Namespace) -> None:
     )
 
     env = {
-        **os.environ,
+        **build_env,
         "ANDROID_NDK_HOME": str(ndk_dir),
         "ANDROID_NDK_ROOT": str(ndk_dir),
         "NDK_HOME": str(ndk_dir),
@@ -239,8 +250,14 @@ def build(args: argparse.Namespace) -> None:
     run(tauri_cmd, cwd=REPO_ROOT, env=env)
 
     apk_dir = android_gen / "app" / "build" / "outputs" / "apk"
+    flavor = args.abi.removesuffix("-v8a")
+    apks = sorted((apk_dir / flavor / build_mode).glob("*.apk"))
+    if not apks:
+        die(f"no {flavor} {build_mode} APK found in {apk_dir}")
+    for apk in apks:
+        verify_apk(apk, args.abi, backend, readelf)
     log("\n==> Done. APKs:")
-    for apk in sorted(apk_dir.rglob("*.apk")):
+    for apk in apks:
         log(f"  {apk} ({apk.stat().st_size / 1024 / 1024:.1f} MB)")
     if runtime_zip is not None:
         log(f"==> Agent runtime: {runtime_zip}")

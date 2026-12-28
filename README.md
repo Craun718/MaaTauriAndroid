@@ -56,7 +56,7 @@ MaaTauriAndroid 本身不包含具体业务资源。Android 上要把资源在**
 1. 按 [Project Interface V2 协议](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/zh_cn/3.3-ProjectInterfaceV2%E5%8D%8F%E8%AE%AE.md)写好 `interface.json` 和资源。开发和排查 Pipeline 请用 MaaFramework 提供的调试工具，不要把本应用当调试器。
 2. 拷贝 [`pi-profile.sample.toml`](src-tauri/profiles/pi-profile.sample.toml)，按注释填写资源路径和 agent 运行时，放到本仓库之外。
 3. 在 `src-tauri/gen/android/local.properties` 里写 `pi.profile=<配方的绝对路径>`（或设环境变量 `PI_PROFILE`、Gradle 参数 `-Ppi.profile`）。
-4. 执行 `scripts/setup.sh` 下载 MaaFramework，
+4. 按 profile 的 `inference_backend` 准备 MaaFramework。默认 ONNX 可执行 `scripts/setup.sh`，NCNN 用 `scripts/setup.sh arm64-v8a ncnn`。首次编译需要 Python 3.11+、CMake 3.28+ 和 Ninja。
 5. _如果你的项目使用了 AgentServer，需要按 [Agent runtime 构建](docs/agent-runtime.md)构建自己的 agent runtime，并填写`pi-profile.toml`的相关字段。_
 6. 编译出包：
 
@@ -66,7 +66,9 @@ pnpm install
 pnpm tauri android build --target aarch64 --apk --split-per-abi
 ```
 
-需要 x86_64 时改用 `scripts/setup.sh x86_64` 和 `pnpm tauri android build --target x86_64 --apk --split-per-abi`，agent runtime 也必须在 CI 手动触发时选择 `x86_64`。
+准备 x86_64 原生库时，ONNX 用 `scripts/setup.sh x86_64 onnx`，NCNN 用 `scripts/setup.sh x86_64 ncnn`。APK 构建参数改为 `--target x86_64`，Agent runtime 也要使用对应 ABI。
+
+有 profile 时通过 `inference_backend` 选择后端。无 profile 的 NCNN 开发构建需要在 APK 构建命令前加上 `MTA_INFERENCE_BACKEND=ncnn`。NCNN 构建需要自动转换 ONNX 模型时，先执行 `python3 -m pip install -r scripts/requirements-ncnn.txt`。
 
 打包集合由 `interface.json` 自动推导，规则详见 [docs/resource-packaging.md](docs/resource-packaging.md)。清除 `pi.profile` 时构建回退到内置 fixture（`src-tauri/fixtures/pi/minimal`）。上面的 `pnpm tauri android build` 默认构建 release。`scripts/build_apk.py` 在未显式传 `--release` / `--debug` 时，会按当前 commit 是否有 tag 自动选择构建模式；release APK 只有在 profile 配置了 `[signing]` 时才会签名。
 
@@ -90,7 +92,7 @@ python scripts/build_apk.py --profile <path/to/profile.toml> --release
 该脚本会额外完成这些步骤：
 
 1. 读取 profile.toml，确认资源已存在。
-2. 拉取/校验对应 ABI 的 MaaFramework。
+2. 构建并校验 profile 所选 ABI 和推理后端的 MaaFramework。
 3. 准备 agent runtime ZIP _（仅当 profile 配置了 agent）_ ：
    - 默认先从源码构建 Android 用的 agent core（CPython + 标准库 + `maa` 包），再把它和资源项目声明的 Python 依赖打包成 profile 指定的 runtime ZIP。
    - `--use-prebuilt-core`：agent core 改为直接下载现成产物，不从源码编译；但 runtime ZIP 仍会重新打包。

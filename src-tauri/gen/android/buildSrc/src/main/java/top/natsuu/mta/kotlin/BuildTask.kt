@@ -17,6 +17,8 @@ open class BuildTask @Inject constructor(
     var target: String? = null
     @Input
     var release: Boolean? = null
+    @Input
+    var inferenceBackendId: String = "onnx"
 
     @TaskAction
     fun assemble() {
@@ -57,6 +59,7 @@ open class BuildTask @Inject constructor(
         execOperations.exec {
             workingDir(File(project.projectDir, rootDirRel))
             executable(executable)
+            environment("MTA_INFERENCE_BACKEND", inferenceBackendId)
             args(args)
             if (project.logger.isEnabled(LogLevel.DEBUG)) {
                 args("-vv")

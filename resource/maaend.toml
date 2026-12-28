@@ -14,7 +14,7 @@ mirrorchyan_rid = "MaaEnd_exec"
 
 app_name = "MaaEnd"
 
-maa_dir = "vendor/maa/android"
+inference_backend = "onnx"
 
 [agent]
 timeout_ms = 15000

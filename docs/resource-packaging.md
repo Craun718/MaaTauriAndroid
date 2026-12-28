@@ -11,16 +11,18 @@ MaaTauriAndroid 本身不包含业务资源。资源开发者写好 Project Inte
 ## 环境
 
 - JDK 17、Android SDK
-- Python 3（下载 MaaFramework 产物、组装 Python agent）
+- Python 3.11+、CMake 3.28+、Ninja
 - 一份 `interface_version` 为 `2` 的资源项目
 - `arm64-v8a` 设备或镜像（x86_64 构建需显式选择 ABI 并提供对应 runtime）
 
-MaaFramework 原生库和 agent runtime 不在 profile 里，先铺环境：
+先按 profile 的推理后端和目标 ABI 准备 MaaFramework 原生库。
 
 ```bash
-scripts/setup.sh              # vendor/maa/android/arm64-v8a
-scripts/setup.sh x86_64       # vendor/maa/android/x86_64
-                              # resource checkout/runtime 由 CI 构建
+scripts/setup.sh                  # arm64-v8a, ONNX
+scripts/setup.sh x86_64 onnx      # x86_64, ONNX
+scripts/setup.sh arm64-v8a ncnn    # arm64-v8a, NCNN
+scripts/setup.sh x86_64 ncnn      # x86_64, NCNN
+python3 scripts/build_maafw.py --profile /absolute/path/to/your-pi-profile.toml
 ```
 
 ## 打包配方
@@ -62,7 +64,7 @@ app_name = "Your PI"
 
 验收时用相同的 application ID 和签名分别打双开、仅 Root、仅 Shizuku 三个包。先在双开包中保存一种模式，再覆盖安装只启用另一种模式的包，检查首页状态和授权入口。仅 Root 包还需确认启动时没有自动弹出 su 授权框，且可从计划任务页申请权限。覆盖装回双开包后，应恢复之前保存的模式。交换两种模式再验一遍。
 
-可选的 `virtual_display_orientation` 设置任务开始前创建的虚拟屏方向，只接受 `"landscape"` 或 `"portrait"`；竖屏会创建 `720x1280`，横屏保持 `1280x720`。省略时默认横屏。值不合法会让构建直接失败，因为虚拟屏不能在 MaaFW 已经缓存 display ID 后再改方向。`maa_dir` 缺省为 `vendor/maa/android`，它是打包进 `jniLibs` 的 MaaFramework 库目录。
+可选的 `virtual_display_orientation` 设置任务开始前创建的虚拟屏方向，只接受 `"landscape"` 或 `"portrait"`；竖屏会创建 `720x1280`，横屏保持 `1280x720`。省略时默认横屏。值不合法会让构建直接失败，因为虚拟屏不能在 MaaFW 已经缓存 display ID 后再改方向。`maa_dir` 可指定自备的单后端 MaaFramework 目录。默认从 `.cache/maafw-android/<版本>/<后端>/<ABI>/` 取库，自备目录的 ABI 子目录需要带 `.maafw-version` 和 `.inference-backend` 标记。
 
 可选的 `mirrorchyan_rid` 设置 MirrorChyan 更新资源 ID。构建时如果 profile 写了这个字段，出包会覆盖打包后 `interface.json` 里的同名值；没写就沿用 `interface.json` 的 `mirrorchyan_rid`。它和 `resource_id` 无关联，大小写、下划线等按 MirrorChyan 的规则写就行。
 
@@ -117,18 +119,18 @@ Agent 和预任务收到的 `PI_INTERFACE_VERSION` 为 `v2.11.0`。Android 的 `
 
 `contact` / `license` 指向文件时，对应文件随 PI 打包，不需要在 profile 里另写条目。
 
-## NCNN 推理（Android CPU）
+## Android 推理后端
 
-MaaFramework `v6.0.0-beta.3` 的 Android NCNN 后端**仅支持 CPU 推理**（不支持 Vulkan / GPU）；`num_threads` 由 MaaFramework 内部管理（大核 + 中核，上限 4），不开放客户端配置。同时，官方 `libMaaFramework.so` 的 `DT_NEEDED` 仍依赖 `libonnxruntime.so` 与 `libfastdeploy_ppocr.so`，即使资源全部改用 NCNN 模型，这两个库也仍会保留在 APK 中。
+profile 的 `inference_backend` 在构建期固定，接受 `"onnx"`（默认）或 `"ncnn"`。ONNX 版包含 ONNX Runtime 和 FastDeploy OCR，NCNN 版包含 CPU 推理用的 NCNN。各资源 APK 的 MaaFramework 只包含选中的后端。Agent ZIP 是独立进程的依赖，Agent 自己使用的 Python ONNX Runtime 由其运行时配置决定。
 
-项目采用**单格式打包 + 自动探测**策略：只要某个 `resource[].path` 或匹配控制器的 `attach_resource_path` 下 `model/` 目录树中出现任意 `*.ncnn.param` 文件，运行时就会在首次 `post_bundle` 前调用 `Resource::use_ncnn()` 切换至 NCNN，且**不会回退到 ONNXRuntime**。
+无 profile 时也可通过 `MTA_INFERENCE_BACKEND=ncnn` 指定 NCNN 开发构建。CI 会验证 APK 中的原生库和 ELF 动态依赖。
 
 ### 模型文件要求
 
 | 类别 | 必备文件 | 可选文件 |
 | --- | --- | --- |
 | OCR（`model/ocr/`） | `det.ncnn.param`、`det.ncnn.bin`、`rec.ncnn.param`、`rec.ncnn.bin`、`keys.txt` | `det.ncnn.json`、`rec.ncnn.json`（仅读取 `options`） |
-| 非 OCR 模型（`model/` 下其余目录） | `<stem>.ncnn.param`、`<stem>.ncnn.bin`、`<stem>.ncnn.json` | — |
+| 识别模型（`model/detect/` 和 `model/classify/`） | `<stem>.ncnn.param`、`<stem>.ncnn.bin`、`<stem>.ncnn.json` | — |
 
 `<stem>.ncnn.json` 必须为合法 JSON 对象，非 OCR 模型还必须提供固定 NCHW 且 batch 为 1 的 `input_shape`；若存在 `options`，可按模型配置 ARMv8.2+ FP16 开关（默认均为 `false` / fp32）：
 
@@ -147,9 +149,12 @@ MaaFramework `v6.0.0-beta.3` 的 Android NCNN 后端**仅支持 CPU 推理**（�
 
 ### 打包校验与日志排查
 
-- 若上游资源的 `model/` 目录下已包含 `*.ncnn.param`，`scripts/prepare-pi.py` 会跳过 `copy_common_ocr()`，避免 `assets/MaaCommonAssets/OCR` 覆盖或干扰 NCNN 资源。
-- `PiSyncTask`（`PiModelValidator`）会在构建期校验 NCNN 模型完整性与 `.ncnn.json` 格式，缺失必备文件或 `input_shape` / `options.use_fp16_*` 非法会直接中断打包；Android 启动/重载时 `runtime::validate_ocr_models` 会执行同一套校验。
-- 运行时可从应用运行日志确认实际后端（`Using inference backend: NCNN (CPU) (triggered by ...)` 或 `Using inference backend: ONNXRuntime`），也可在 `maafw.log` 中核对 `Using NCNN CPU` / `Using NCNN CPU for OCR`。
+- ONNX 的默认 OCR 需要 `model/ocr/det.onnx`、`rec.onnx` 和 `keys.txt`。完整的自定义套件原样保留，自定义套件缺文件会报错。没有自定义 ONNX 模型时，资源准备脚本可从 MaaCommonAssets 复制整套默认模型。
+- NCNN 打包先保留资源自带的完整 NCNN 模型，再在 Gradle 的暂存目录中转换只有 ONNX 的模型。转换范围是适用于 Android 的资源及控制器附加资源内的 `model/ocr`、`model/detect` 和 `model/classify`。命名 OCR 目录可只带识别模型，`keys.txt` 要与识别模型同目录。
+- CI 使用 `scripts/requirements-ncnn.txt` 安装转换工具。MaaDeps v3.0.2 固定的 NCNN 源码版本是 `20260113`，对应使用此前发布的 PNNX `20260112`。检测和分类转换要求 ONNX 提供固定的单输入 NCHW 形状，并将模型元数据写入 `.ncnn.json`。
+- Gradle 按所选后端校验资源和适用的 Android 控制器附加资源，然后在生成的 PI 目录中移除另一后端的 OCR 和识别模型。模型缺失或 NCNN 元数据不合法会中断打包。
+- 运行日志会记录 `Using inference backend: NCNN (CPU) (triggered by Android build configuration)` 或 `Using inference backend: ONNXRuntime`。
+- 首次选用 NCNN 时，MTA 会在常驻准备线程上注册 OpenMP 根线程，避免重建 Tasker 时触发静态链接的 OpenMP 运行时反复关闭和初始化。成功后应用日志会记录 `Pinned NCNN OpenMP runtime on mta-app-preparation`，同一准备线程只记录一次。若运行日志出现 `Failed to pin NCNN OpenMP runtime`，本轮会继续使用 NCNN，仍有原生崩溃风险。下次选用 NCNN 时会重试尚未成功的注册。
 
 ## Agent
 
@@ -232,7 +237,7 @@ python3 src-tauri/profiles/pack_agent_bundle.py \
 
 > 注意：原生库版本由根目录 `.maafwversion` 声明（当前为 `v6.0.0`），通过 `MAAFW_VERSION` 传入构建；`MAAFW_CORE_REPO` 和 `MAAFW_CORE_TAG` 把 core 固定在 `agent-core-3.13.15-maafw6.0.0`，所以 bundle 里的 Python `maa` 包保持 `6.0.0`，core 自带副本会优先于 `requirements.txt` 中的 `maafw` 固定版本。Python agent 通过 AgentClient/Server IPC 与本机 agent 原生库通信，应使用同版客户端和服务端；MaaFW 6 的协议不能与 5.x 混用。
 
-复用 ZIP 时，APK 构建会核对目标 ABI 与 Python core 清单中的 MaaFramework 版本；不匹配时请重建 ZIP。MTA 的编译型打包器会从标准原生库目录的版本标记写入独立清单，不需要 Python core。若复用不带清单的旧编译型 ZIP，且 APK 使用标准下载的原生库，Gradle 会比对 ZIP 的两份 Agent 动态库；不匹配时请重新打包。
+复用 ZIP 时，APK 构建会核对目标 ABI 与 Python core 清单中的 MaaFramework 版本；不匹配时请重建 ZIP。MTA 的编译型打包器会从标准原生库目录的版本标记写入独立清单，不需要 Python core。复用不带清单的旧编译型 ZIP 时，Gradle 会比对 ZIP 的两份 Agent 动态库。直接使用 Gradle 打包前，先用 `scripts/fetch-maafw.sh <ABI>` 准备官方参考库，也可重新打包 Agent ZIP 以生成版本清单。
 
 ### 编译型（C++ / Go / Rust）
 

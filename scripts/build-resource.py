@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from build_maafw import backend_for_profile
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESOURCE_ID = re.compile(r"[a-z][a-z0-9_-]*")
 ZIP_EPOCH_TIMESTAMP = 315532800
@@ -257,6 +259,8 @@ def main() -> int:
             if arguments.id
             else normalized_resource_id(arguments.url)
         )
+        profile = REPO_ROOT / "resource" / f"{resource_id}.toml"
+        os.environ["MTA_INFERENCE_BACKEND"] = backend_for_profile(profile if profile.is_file() else None)
         project_dir = clone(
             arguments.url,
             arguments.ref,

@@ -6,6 +6,8 @@ mod diagnostics;
 mod directory_access;
 mod domain;
 mod focus;
+#[cfg(target_os = "android")]
+mod ncnn_openmp;
 mod option_path;
 mod persistence;
 mod pretask;
@@ -2150,7 +2152,11 @@ fn call_runtime_bridge_boolean(method: &'static str) -> Result<bool, AppError> {
     let _ = env.exception_clear();
     let result = env
         .call_static_method(bridge_class, method, "()Z", &[])
-        .map_err(|error| AppError::Message(error.to_string()))?;
+        .map_err(|error| {
+            // Best-effort calls such as NCNN pinning may continue using JNI on this thread.
+            let _ = env.exception_clear();
+            AppError::Message(error.to_string())
+        })?;
     result
         .z()
         .map_err(|error| AppError::Message(error.to_string()))
@@ -5958,6 +5964,24 @@ pub extern "system" fn Java_top_natsuu_mta_RuntimeBridge_reportPreparationState(
     match serde_json::from_str::<NativePreparationUpdate>(&state_json) {
         Ok(update) => report_native_preparation(update),
         Err(error) => eprintln!("Could not parse the native preparation state: {error}"),
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_top_natsuu_mta_RuntimeBridge_nativePinNcnnOpenMp(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> jni::sys::jboolean {
+    match ncnn_openmp::pin_current_thread() {
+        Ok(()) => {
+            log::info!("Pinned NCNN OpenMP runtime on mta-app-preparation");
+            true.into()
+        }
+        Err(error) => {
+            log::warn!("Could not register the NCNN OpenMP root thread: {error}");
+            false.into()
+        }
     }
 }
 

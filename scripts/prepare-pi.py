@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -100,14 +101,6 @@ def first_resource_path(interface: dict[str, Any]) -> PurePosixPath | None:
     return None
 
 
-def has_ncnn_models(destination: Path, resource_path: PurePosixPath) -> bool:
-    model_dir = destination / resource_path / "model"
-    return model_dir.is_dir() and any(
-        path.is_file() and path.name.endswith(".ncnn.param")
-        for path in model_dir.rglob("*")
-    )
-
-
 def run_configure_script(script: Path, *, cwd: Path) -> None:
     print(f"==> Running {script.relative_to(REPO_ROOT)}")
     subprocess.run([sys.executable, str(script)], cwd=cwd, check=True)
@@ -128,6 +121,20 @@ def copy_common_ocr(
     if not common_ocr.is_dir():
         return
 
+    target = destination / resource_path / "model" / "ocr"
+    ncnn_models = ("det.ncnn.param", "rec.ncnn.param")
+    if os.environ.get("MTA_INFERENCE_BACKEND") == "ncnn" and any(
+        (target / name).is_file() for name in ncnn_models
+    ):
+        return
+    required = ("det.onnx", "rec.onnx", "keys.txt")
+    if any((target / name).is_file() for name in required):
+        missing = [name for name in required if not (target / name).is_file()]
+        if missing:
+            msg = f"{target}: incomplete custom ONNX OCR set; missing {', '.join(missing)}"
+            raise RuntimeError(msg)
+        return
+
     sources = sorted(
         path
         for path in common_ocr.glob("*/*")
@@ -136,10 +143,9 @@ def copy_common_ocr(
     if not sources:
         raise RuntimeError(f"no zh_cn OCR model found under {common_ocr}")
 
-    target = destination / resource_path / "model" / "ocr"
-    if target.exists():
-        shutil.rmtree(target)
-    copy_tree(sources[0], target)
+    target.mkdir(parents=True, exist_ok=True)
+    for name in required:
+        shutil.copy2(sources[0] / name, target / name)
 
 
 def copy_icon(project: Path, interface: dict[str, Any], destination: Path) -> None:
@@ -198,7 +204,7 @@ def assemble_assets_layout(project: Path) -> Path:
             shutil.copy2(child, destination / child.name)
 
     resource_path = first_resource_path(interface)
-    if resource_path is not None and not has_ncnn_models(destination, resource_path):
+    if resource_path is not None:
         copy_common_ocr(project, resource_path, destination)
     copy_tree(agent, destination / "agent")
 

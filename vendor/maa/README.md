@@ -1,17 +1,15 @@
 # Vendored MaaFramework
 
-The `android/arm64-v8a` directory contains unmodified official MaaFramework
-runtime libraries for Android arm64, downloaded by `scripts/fetch-maafw.sh`.
-The binaries are not committed to git; run the script to populate the directory.
-The repository root `.maafwversion` declares the release used by setup scripts,
-Rust builds, and resource APK CI; `MAAFW_VERSION` can override it.
-A `.maafw-version` marker in each ABI directory records the requested release
-so changing the pin refreshes an existing checkout.
-MaaFramework is distributed under the GNU Lesser General Public License version
-3; see `MAA-LICENSE.md`.
+The `android/<ABI>` directories may contain unmodified official MaaFramework
+runtime libraries downloaded by `scripts/fetch-maafw.sh` for Agent packaging.
+Android APKs take their MaaFramework libraries from the single-backend
+distribution produced by `scripts/build_maafw.py`. Both use the version in
+the repository root's `.maafwversion`.
 
-MaaTauriAndroid links to these libraries as a runtime dependency and does not include
-MaaFramework application source or assets in this directory.
+MaaFramework is distributed under the GNU Lesser General Public License version
+3. See `MAA-LICENSE.md` for the license, the pinned upstream commit in
+`scripts/build_maafw.py` for the corresponding source revision, and
+`scripts/maafw/` for the NCNN-only source patch.
 
 `libMaaAgentClient.so` is required for the Project Interface agent support: the
 `MaaAgentClient*` entry points live in that library rather than in `libMaaFramework.so`,

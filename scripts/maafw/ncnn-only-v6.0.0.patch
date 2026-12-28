@@ -1,0 +1,347 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5b93d79..bba4ef1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,6 +25,10 @@ option(WITH_QUICKJS_BINDING "build with quickjs binding" OFF)
+ option(WITH_MAA_AGENT "build with MaaAgent" ON)
+ option(WITH_NCNN "build with ncnn inference backend (Android only)" ${ANDROID})
+ 
++option(MAA_NCNN_ONLY "Build Android MaaFramework with NCNN as the only inference backend" OFF)
++if(MAA_NCNN_ONLY AND (NOT ANDROID OR NOT WITH_NCNN))
++    message(FATAL_ERROR "MAA_NCNN_ONLY requires Android and WITH_NCNN")
++endif()
+ option(BUILD_SAMPLE "build a demo" OFF)
+ option(BUILD_PIPELINE_TESTING "build pipeline testing" OFF)
+ option(BUILD_DLOPEN_TESTING "build dlopen testing" OFF)
+diff --git a/source/MaaFramework/CMakeLists.txt b/source/MaaFramework/CMakeLists.txt
+index b6f0cdd..cb90558 100644
+--- a/source/MaaFramework/CMakeLists.txt
++++ b/source/MaaFramework/CMakeLists.txt
+@@ -2,6 +2,10 @@ file(GLOB_RECURSE maa_framework_src *.h *.hpp *.cpp)
+ file(GLOB_RECURSE maa_common_src ../Common/*.h ../Common/*.hpp ../Common/*.cpp)
+ file(GLOB_RECURSE maa_framework_header ${MAA_PUBLIC_INC}/MaaFramework/*)
+ 
++if(MAA_NCNN_ONLY)
++    list(FILTER maa_framework_src EXCLUDE REGEX "/(OrtSession|FastDeployOCRSession)[.]cpp$")
++endif()
++
+ add_library(MaaFramework SHARED ${maa_common_src} ${maa_framework_src} ${maa_framework_header})
+ 
+ target_include_directories(
+@@ -11,8 +15,12 @@ target_include_directories(
+ 
+ target_compile_definitions(MaaFramework PRIVATE MAA_FRAMEWORK_EXPORTS)
+ 
+-target_link_libraries(MaaFramework PRIVATE MaaUtils LibraryHolder ${OpenCV_LIBS} fastdeploy_ppocr
+-    ONNXRuntime::ONNXRuntime HeaderOnlyLibraries)
++target_link_libraries(MaaFramework PRIVATE MaaUtils LibraryHolder ${OpenCV_LIBS} HeaderOnlyLibraries)
++if(MAA_NCNN_ONLY)
++    target_compile_definitions(MaaFramework PRIVATE MAA_NCNN_ONLY)
++else()
++    target_link_libraries(MaaFramework PRIVATE fastdeploy_ppocr ONNXRuntime::ONNXRuntime)
++endif()
+ 
+ if(WITH_NCNN)
+     if(NOT ANDROID)
+diff --git a/source/MaaFramework/Resource/InferenceResMgr.cpp b/source/MaaFramework/Resource/InferenceResMgr.cpp
+index 2589f39..7a5ea65 100644
+--- a/source/MaaFramework/Resource/InferenceResMgr.cpp
++++ b/source/MaaFramework/Resource/InferenceResMgr.cpp
+@@ -10,14 +10,28 @@
+ #include "MaaUtils/SafeWindows.hpp"
+ #endif
+ 
++#ifndef MAA_NCNN_ONLY
+ #include "MLProvider.h"
++#endif
+ #include "MaaUtils/Logger.h"
+ #include "MaaUtils/Platform.h"
+ #include "NcnnSession.h"
++#ifndef MAA_NCNN_ONLY
+ #include "OrtSession.h"
++#endif
+ 
+ MAA_RES_NS_BEGIN
+ 
++#ifdef MAA_NCNN_ONLY
++InferenceResMgr::InferenceResMgr() = default;
++InferenceResMgr::~InferenceResMgr() = default;
++
++bool InferenceResMgr::use_cpu() { return use_ncnn(); }
++bool InferenceResMgr::use_cuda(int) { return false; }
++bool InferenceResMgr::use_directml(int) { return false; }
++bool InferenceResMgr::use_coreml(uint32_t) { return false; }
++bool InferenceResMgr::use_webgpu(int) { return false; }
++#else
+ InferenceResMgr::InferenceResMgr()
+     : memory_info_(Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault))
+ {
+@@ -192,6 +206,8 @@ bool InferenceResMgr::use_coreml(uint32_t coreml_flag)
+ #endif
+ }
+ 
++#endif
++
+ bool InferenceResMgr::use_ncnn()
+ {
+     if (!can_switch_to(MAA_VISION_NS::InferenceEngine::NCNN)) {
+@@ -317,21 +333,26 @@ MAA_VISION_NS::InferenceSessionPtr InferenceResMgr::load(const std::string& name
+         }
+ #endif
+ 
++#ifndef MAA_NCNN_ONLY
+         if (!std::filesystem::exists(path)) {
+             continue;
+         }
+ 
+         LogDebug << VAR(path);
+         return load_ort(path);
++#endif
+     }
+ 
+     LogError << "model not found" << VAR(name) << VAR(roots);
+     return nullptr;
+ }
+ 
++#ifndef MAA_NCNN_ONLY
+ MAA_VISION_NS::InferenceSessionPtr InferenceResMgr::load_ort(const std::filesystem::path& path)
+ {
+     return OrtSession::create(env_, path, options_, memory_info_, context_);
+ }
+ 
++#endif
++
+ MAA_RES_NS_END
+diff --git a/source/MaaFramework/Resource/InferenceResMgr.h b/source/MaaFramework/Resource/InferenceResMgr.h
+index b28fe79..d5aab4d 100644
+--- a/source/MaaFramework/Resource/InferenceResMgr.h
++++ b/source/MaaFramework/Resource/InferenceResMgr.h
+@@ -8,7 +8,9 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#ifndef MAA_NCNN_ONLY
+ #include <onnxruntime/onnxruntime_cxx_api.h>
++#endif
+ 
+ #include "Common/Conf.h"
+ #include "InferenceContext.h"
+@@ -49,7 +51,9 @@ private:
+         const std::string& name,
+         const std::vector<std::filesystem::path>& roots);
+     MAA_VISION_NS::InferenceSessionPtr load(const std::string& name, const std::vector<std::filesystem::path>& roots);
++#ifndef MAA_NCNN_ONLY
+     MAA_VISION_NS::InferenceSessionPtr load_ort(const std::filesystem::path& path);
++#endif
+     bool sessions_loaded() const;
+     bool can_switch_to(MAA_VISION_NS::InferenceEngine engine) const;
+ 
+@@ -61,10 +65,12 @@ private:
+     int ncnn_threads_ = 0;
+ #endif
+ 
++#ifndef MAA_NCNN_ONLY
+     Ort::Env env_ = Ort::Env(ORT_LOGGING_LEVEL_FATAL, "MaaFW");
+     InferenceContext context_;
+     Ort::SessionOptions options_;
+     Ort::MemoryInfo memory_info_;
++#endif
+ 
+     mutable std::mutex mutex_;
+     std::unordered_map<std::string, MAA_VISION_NS::InferenceSessionPtr> classifiers_;
+diff --git a/source/MaaFramework/Resource/OCRResMgr.cpp b/source/MaaFramework/Resource/OCRResMgr.cpp
+index 2e72c2d..2fc8b9e 100644
+--- a/source/MaaFramework/Resource/OCRResMgr.cpp
++++ b/source/MaaFramework/Resource/OCRResMgr.cpp
+@@ -3,7 +3,9 @@
+ #include <filesystem>
+ #include <ranges>
+ 
++#ifndef MAA_NCNN_ONLY
+ #include "FastDeployOCRSession.h"
++#endif
+ #include "InferenceContext.h"
+ #include "MaaUtils/File.hpp"
+ #include "MaaUtils/Logger.h"
+@@ -15,6 +17,14 @@
+ 
+ MAA_RES_NS_BEGIN
+ 
++#ifdef MAA_NCNN_ONLY
++OCRResMgr::OCRResMgr() = default;
++
++bool OCRResMgr::use_cpu() { return use_ncnn(); }
++bool OCRResMgr::use_cuda(int) { return false; }
++bool OCRResMgr::use_directml(int) { return false; }
++bool OCRResMgr::use_webgpu(int) { return false; }
++#else
+ OCRResMgr::OCRResMgr()
+ {
+     LogFunc;
+@@ -70,6 +80,8 @@ bool OCRResMgr::use_webgpu(int device_id)
+     return true;
+ }
+ 
++#endif
++
+ bool OCRResMgr::use_ncnn()
+ {
+     LogInfo;
+@@ -133,9 +145,11 @@ void OCRResMgr::clear()
+     std::unique_lock lock(session_mutex_);
+ 
+     roots_.clear();
++#ifndef MAA_NCNN_ONLY
+     deters_.clear();
+     recers_.clear();
+     ocrers_.clear();
++#endif
+     sessions_.clear();
+     wechat_session_.reset();
+ }
+@@ -188,6 +202,9 @@ MAA_VISION_NS::OCRSessionPtr OCRResMgr::load_session(const std::string& name)
+     }
+ #endif
+ 
++#ifdef MAA_NCNN_ONLY
++    return nullptr;
++#else
+     auto rec = recer(name);
+     if (!rec) {
+         LogError << "Failed to load rec" << VAR(name);
+@@ -197,6 +214,7 @@ MAA_VISION_NS::OCRSessionPtr OCRResMgr::load_session(const std::string& name)
+     auto det = deter(name);
+     auto ocr = det ? ocrer(name) : nullptr;
+     return std::make_shared<FastDeployOCRSession>(std::move(det), std::move(rec), std::move(ocr));
++#endif
+ }
+ 
+ #ifdef MAA_WITH_NCNN
+@@ -233,6 +251,7 @@ MAA_VISION_NS::OCRSessionPtr OCRResMgr::load_ncnn_session(const std::string& nam
+ }
+ #endif
+ 
++#ifndef MAA_NCNN_ONLY
+ std::shared_ptr<fastdeploy::vision::ocr::DBDetector> OCRResMgr::deter(const std::string& name)
+ {
+     if (auto iter = deters_.find(name); iter != deters_.end()) {
+@@ -361,4 +380,6 @@ std::shared_ptr<fastdeploy::pipeline::PPOCRv4> OCRResMgr::load_ocrer(const std::
+     return ocr;
+ }
+ 
++#endif
++
+ MAA_RES_NS_END
+diff --git a/source/MaaFramework/Resource/OCRResMgr.h b/source/MaaFramework/Resource/OCRResMgr.h
+index c0c8170..c0dbf7a 100644
+--- a/source/MaaFramework/Resource/OCRResMgr.h
++++ b/source/MaaFramework/Resource/OCRResMgr.h
+@@ -3,6 +3,7 @@
+ #include <filesystem>
+ #include <mutex>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include "Common/Conf.h"
+ 
+@@ -10,11 +11,13 @@
+ #include "MaaUtils/SafeWindows.hpp"
+ #endif
+ 
++#ifndef MAA_NCNN_ONLY
+ MAA_SUPPRESS_CV_WARNINGS_BEGIN
+ #include "fastdeploy/vision/ocr/ppocr/dbdetector.h"
+ #include "fastdeploy/vision/ocr/ppocr/ppocr_v4.h"
+ #include "fastdeploy/vision/ocr/ppocr/recognizer.h"
+ MAA_SUPPRESS_CV_WARNINGS_END
++#endif
+ 
+ #include "MaaUtils/JsonExt.hpp"
+ #include "MaaUtils/NoWarningCV.hpp"
+@@ -54,6 +57,9 @@ private:
+     MAA_VISION_NS::OCRSessionPtr load_ncnn_session(const std::string& name);
+ #endif
+ 
++    std::vector<std::filesystem::path> roots_;
++
++#ifndef MAA_NCNN_ONLY
+     std::shared_ptr<fastdeploy::vision::ocr::DBDetector> deter(const std::string& name);
+     std::shared_ptr<fastdeploy::vision::ocr::Recognizer> recer(const std::string& name);
+     std::shared_ptr<fastdeploy::pipeline::PPOCRv4> ocrer(const std::string& name);
+@@ -62,8 +68,6 @@ private:
+     std::shared_ptr<fastdeploy::vision::ocr::Recognizer> load_recer(const std::string& name);
+     std::shared_ptr<fastdeploy::pipeline::PPOCRv4> load_ocrer(const std::string& name);
+ 
+-    std::vector<std::filesystem::path> roots_;
+-
+     fastdeploy::RuntimeOption det_option_;
+     fastdeploy::RuntimeOption rec_option_;
+ 
+@@ -71,6 +75,8 @@ private:
+     std::unordered_map<std::string, std::shared_ptr<fastdeploy::vision::ocr::Recognizer>> recers_;
+     std::unordered_map<std::string, std::shared_ptr<fastdeploy::pipeline::PPOCRv4>> ocrers_;
+ 
++#endif
++
+     bool use_ncnn_ = false;
+ #ifdef MAA_WITH_NCNN
+     int ncnn_threads_ = 0;
+diff --git a/source/MaaFramework/Resource/ResourceMgr.cpp b/source/MaaFramework/Resource/ResourceMgr.cpp
+index 591509e..9c10e45 100644
+--- a/source/MaaFramework/Resource/ResourceMgr.cpp
++++ b/source/MaaFramework/Resource/ResourceMgr.cpp
+@@ -3,7 +3,9 @@
+ #include <tuple>
+ 
+ #include "Global/PluginMgr.h"
++#ifndef MAA_NCNN_ONLY
+ #include "MLProvider.h"
++#endif
+ #include "MaaFramework/MaaMsg.h"
+ #include "MaaUtils/GpuOption.h"
+ #include "MaaUtils/Logger.h"
+@@ -39,6 +41,10 @@ ResourceMgr::ResourceMgr()
+ {
+     LogFunc;
+ 
++#ifdef MAA_NCNN_ONLY
++    inference_ep_ = MaaInferenceExecutionProvider_NCNN;
++#endif
++
+     auto& plugin_mgr = MAA_GLOBAL_NS::PluginMgr::get_instance();
+     plugin_mgr.instance_created();
+     LogInfo << VAR(plugin_mgr.get_names());
+@@ -460,6 +466,7 @@ const std::unordered_set<MaaInferenceExecutionProvider>& ResourceMgr::available_
+         return s_provider_cache;
+     }
+ 
++#ifndef MAA_NCNN_ONLY
+     auto all_providers_vec = Ort::GetAvailableProviders();
+     LogInfo << VAR(all_providers_vec);
+ 
+@@ -492,6 +499,8 @@ const std::unordered_set<MaaInferenceExecutionProvider>& ResourceMgr::available_
+         }
+     }
+ 
++#endif
++
+ #ifdef MAA_WITH_NCNN
+     s_provider_cache.emplace(MaaInferenceExecutionProvider_NCNN);
+ #endif
+@@ -532,7 +541,15 @@ bool ResourceMgr::set_inference_execution_provider(MaaOptionValue value, MaaOpti
+ 
+     auto new_value = *reinterpret_cast<const MaaInferenceExecutionProvider*>(value);
+ 
+-#ifndef MAA_WITH_NCNN
++#ifdef MAA_NCNN_ONLY
++    if (new_value == MaaInferenceExecutionProvider_Auto || new_value == MaaInferenceExecutionProvider_CPU) {
++        new_value = MaaInferenceExecutionProvider_NCNN;
++    }
++    if (new_value != MaaInferenceExecutionProvider_NCNN) {
++        LogError << "Only NCNN is available in this build" << VAR(new_value);
++        return false;
++    }
++#elif !defined(MAA_WITH_NCNN)
+     if (new_value == MaaInferenceExecutionProvider_NCNN) {
+         LogError << "MaaFW built without NCNN, NCNN is only available on Android" << VAR(new_value);
+         return false;

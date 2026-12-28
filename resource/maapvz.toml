@@ -12,7 +12,7 @@ mirrorchyan_rid = "MaaPVZ"
 
 app_name = "MaaPVZ"
 
-maa_dir = "vendor/maa/android"
+inference_backend = "onnx"
 
 # pi_include paths are relative to pi_assets, i.e. to the assembled pi-root, and a
 # listed path that does not exist fails the build (see src-tauri/profiles/README.md).

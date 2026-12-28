@@ -4,23 +4,15 @@ import groovy.json.JsonSlurper
 import java.io.File
 import java.math.BigInteger
 
-/**
- * Validates NCNN model assets against MaaFramework v6.0.0-beta.3's Android NCNN CPU
- * rules before they are packed into `assets/pi.zip`.
- *
- * Resources with no `*.ncnn.param` under their `model/` trees remain on
- * ONNXRuntime and are left untouched here. Once any `*.ncnn.param` appears in a
- * resource (or in the first `Adb` controller's `attach_resource_path`), the
- * resource switches to NCNN with no ONNX fallback:
- * - `model/ocr/` must contain `det.ncnn.param/.bin`, `rec.ncnn.param/.bin`,
- *   and `keys.txt`; `det.ncnn.json` / `rec.ncnn.json` are optional sidecars.
- * - Every other `<stem>.ncnn.param` under `model/` must have sibling
- *   `<stem>.ncnn.bin` and `<stem>.ncnn.json`, with `input_shape: [1, C, H, W]`.
- * - Any present `.ncnn.json` must be a valid JSON object whose optional
- *   `options.use_fp16_*` flags are booleans; non-OCR sidecars must also carry
- *   a valid `input_shape: [1, C, H, W]`, while OCR sidecars ignore `input_shape`.
- */
+/** Checks the configured MaaFramework backend and filters model assets in the staged PI. */
 object PiModelValidator {
+    private val OCR_ONNX_REQUIRED_FILES = listOf("det.onnx", "rec.onnx", "keys.txt")
+    private val NCNN_PAIR_SUFFIXES = listOf(".ncnn.param", ".ncnn.bin")
+    private val NCNN_SUFFIXES = NCNN_PAIR_SUFFIXES + ".ncnn.json"
+    private val MODEL_SUFFIXES = NCNN_SUFFIXES + ".onnx"
+    private val OCR_MODEL_NAMES = setOf("det", "rec")
+    private val NON_OCR_MODEL_KINDS = listOf("detect", "classify")
+    private val MODEL_KINDS = listOf("ocr") + NON_OCR_MODEL_KINDS
     private val OCR_NCNN_REQUIRED_FILES = listOf(
         "det.ncnn.param",
         "det.ncnn.bin",
@@ -35,7 +27,7 @@ object PiModelValidator {
         "use_fp16_arithmetic",
     )
 
-    fun validate(projectRoot: File): List<String> {
+    fun validate(projectRoot: File, backend: InferenceBackend): List<String> {
         val root = projectRoot.canonicalFile
         val interfaceFile = root.resolve(PiPackage.INTERFACE_FILE)
         if (!interfaceFile.isFile) {
@@ -45,83 +37,154 @@ object PiModelValidator {
         val document = parsed as? Map<*, *>
             ?: return listOf("${PiPackage.INTERFACE_FILE} must contain a JSON object")
 
-        val adbController = objectMapList(document["controller"]).firstOrNull { controller ->
-            (controller["type"] as? String)?.equals("Adb", ignoreCase = true) == true
-        }
-        val adbControllerName = adbController?.get("name") as? String
-        val adbAttachedPaths = adbController?.let { stringList(it["attach_resource_path"]) }.orEmpty()
-
         val errors = mutableListOf<String>()
-        for (resource in objectMapList(document["resource"])) {
-            val resourcePaths = stringList(resource["path"])
-            val allowedControllers = stringList(resource["controller"])
-            val matchesAdb = adbController != null && (
-                allowedControllers.isEmpty() ||
-                    (adbControllerName != null && adbControllerName in allowedControllers)
-                )
-            val combinedPaths = if (matchesAdb) resourcePaths + adbAttachedPaths else resourcePaths
-            val trigger = findNcnnTrigger(root, combinedPaths) ?: continue
-
-            val ocrDirs = combinedPaths.map { resolveResourcePath(root, it).resolve("model/ocr") }
-            val missingOcr = OCR_NCNN_REQUIRED_FILES.filter { file ->
-                ocrDirs.none { dir -> dir.resolve(file).isFile }
-            }
+        for ((resourceLabel, modelDirs) in androidResources(root, document)) {
+            val ocrDirs = modelDirs.map { it.resolve("ocr") }
+            val requiredOcr = if (backend == InferenceBackend.NCNN) OCR_NCNN_REQUIRED_FILES else OCR_ONNX_REQUIRED_FILES
+            val missingOcr = requiredOcr.filter { file -> ocrDirs.none { it.resolve(file).isFile } }
             if (missingOcr.isNotEmpty()) {
-                val resourceLabel = (resource["name"] as? String)?.takeIf { it.isNotBlank() } ?: "<unnamed>"
-                errors += "resource '$resourceLabel' is missing OCR NCNN files ${missingOcr.joinToString(", ")} " +
-                    "(NCNN backend selected by $trigger; NCNN has no ONNX fallback)"
+                errors += "resource '$resourceLabel' requires ${backend.id} OCR files ${missingOcr.joinToString(", ")}"
             }
+            errors += validateModelFormats(resourceLabel, modelDirs, backend)
+            if (backend == InferenceBackend.ONNX) continue
 
-            for (ocrDir in ocrDirs) {
-                for (sidecar in OCR_NCNN_SIDECAR_FILES) {
-                    val file = ocrDir.resolve(sidecar)
-                    if (file.isFile) {
-                        validateSidecar(root, file, requireInputShape = false)?.let(errors::add)
-                    }
+            for (file in ocrDirs.flatMap(::sortedFiles)) {
+                if (file.name in OCR_NCNN_SIDECAR_FILES) {
+                    validateSidecar(root, file, requireInputShape = false)?.let(errors::add)
                 }
             }
 
-            errors += validateNonOcrModels(root, combinedPaths)
+            errors += validateNcnnModels(root, modelDirs)
         }
         return errors.distinct()
     }
 
-    private fun findNcnnTrigger(root: File, paths: List<String>): String? {
-        for (relative in paths) {
-            val modelDir = resolveResourcePath(root, relative).resolve("model")
-            if (!modelDir.isDirectory) continue
-            val match = sortedFiles(modelDir).firstOrNull { file ->
-                file.name.endsWith(".ncnn.param")
-            }
-            if (match != null) {
-                return displayRelativePath(root, match)
+    fun prune(projectRoot: File, backend: InferenceBackend) {
+        val root = projectRoot.canonicalFile
+        val document = JsonSlurper().parse(root.resolve(PiPackage.INTERFACE_FILE)) as Map<*, *>
+        val paths = objectMapList(document["resource"]).flatMap { stringList(it["path"]) } +
+            objectMapList(document["controller"]).flatMap { stringList(it["attach_resource_path"]) }
+        for (modelDir in paths.mapNotNull { modelRoot(root, it) }.distinct()) {
+            for (kind in MODEL_KINDS) {
+                for (file in sortedFiles(modelDir.resolve(kind))) {
+                    if (kind == "ocr" && modelName(file.name) !in OCR_MODEL_NAMES) continue
+                    if (!isOtherFormat(file.name, backend)) continue
+                    check(file.delete()) { "Could not remove ${displayRelativePath(root, file)} from the staged Project Interface" }
+                }
             }
         }
-        return null
     }
 
-    private fun validateNonOcrModels(root: File, paths: List<String>): List<String> {
+    fun androidModelRoots(projectRoot: File): List<File> {
+        val root = projectRoot.canonicalFile
+        val document = JsonSlurper().parse(root.resolve(PiPackage.INTERFACE_FILE)) as? Map<*, *>
+            ?: return emptyList()
+        return androidResources(root, document).flatMap { it.second }.distinct()
+    }
+
+    private fun androidResources(root: File, document: Map<*, *>): List<Pair<String, List<File>>> {
+        val adbController = objectMapList(document["controller"]).firstOrNull { controller ->
+            (controller["type"] as? String)?.equals("Adb", ignoreCase = true) == true
+        }
+        val controllerName = adbController?.get("name") as? String ?: "Android"
+        val attached = adbController?.let { stringList(it["attach_resource_path"]) }.orEmpty()
+        return objectMapList(document["resource"]).mapNotNull { resource ->
+            val allowedControllers = stringList(resource["controller"])
+            if (allowedControllers.isNotEmpty() && controllerName !in allowedControllers) return@mapNotNull null
+            val name = resource["name"] as? String ?: "<unnamed>"
+            name to (stringList(resource["path"]) + attached).mapNotNull { modelRoot(root, it) }.distinct()
+        }
+    }
+
+    private fun modelName(fileName: String): String? =
+        MODEL_SUFFIXES.firstOrNull { fileName.endsWith(it) }?.let { fileName.removeSuffix(it) }
+
+    private fun ncnnModelName(fileName: String, includeSidecar: Boolean): String? {
+        val suffixes = if (includeSidecar) NCNN_SUFFIXES else NCNN_PAIR_SUFFIXES
+        return suffixes.firstOrNull { fileName.endsWith(it) }?.let { fileName.removeSuffix(it) }
+    }
+
+    private fun isOtherFormat(name: String, backend: InferenceBackend): Boolean = when (backend) {
+        InferenceBackend.NCNN -> name.endsWith(".onnx")
+        InferenceBackend.ONNX -> NCNN_SUFFIXES.any { name.endsWith(it) }
+    }
+
+    private fun validateModelFormats(
+        resource: String,
+        modelDirs: List<File>,
+        backend: InferenceBackend,
+    ): List<String> = buildList {
+        for (kind in MODEL_KINDS) {
+            val directories = linkedMapOf<String, MutableSet<String>>()
+            for (modelDir in modelDirs) {
+                for (file in sortedFiles(modelDir.resolve(kind))) {
+                    val relativeDir = file.parentFile.relativeTo(modelDir).invariantSeparatorsPath
+                    directories.getOrPut(relativeDir) { linkedSetOf() }.add(file.name)
+                }
+            }
+            for (relativeDir in directories.keys.sorted()) {
+                val fileNames = directories.getValue(relativeDir)
+                val modelNames = fileNames.mapNotNull { modelName(it) }.toSet()
+                val wanted = if (kind == "ocr") modelNames.intersect(OCR_MODEL_NAMES) else modelNames
+                if (wanted.isEmpty()) continue
+                if (kind == "ocr") {
+                    val names = (wanted + "rec").sorted()
+                    val required = when (backend) {
+                        InferenceBackend.NCNN -> names.flatMap { listOf("$it.ncnn.param", "$it.ncnn.bin") } + "keys.txt"
+                        InferenceBackend.ONNX -> names.map { "$it.onnx" } + "keys.txt"
+                    }
+                    val missing = required.filterNot { it in fileNames }
+                    if (missing.isNotEmpty()) {
+                        val files = missing.joinToString(", ") { "model/$relativeDir/$it" }
+                        add("resource '$resource' is missing $files for ${backend.id}")
+                    }
+                } else {
+                    for (name in wanted.sorted()) {
+                        val required = when (backend) {
+                            InferenceBackend.NCNN -> NCNN_SUFFIXES.map { "$name$it" }
+                            InferenceBackend.ONNX -> listOf("$name.onnx")
+                        }
+                        val missing = required.filterNot { it in fileNames }
+                        if (missing.isNotEmpty()) {
+                            val files = missing.joinToString(", ") { "model/$relativeDir/$it" }
+                            add("resource '$resource' is missing $files for ${backend.id}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun validateNcnnModels(root: File, modelDirs: List<File>): List<String> {
         val errors = mutableListOf<String>()
-        for (relative in paths) {
-            val modelDir = resolveResourcePath(root, relative).resolve("model")
-            if (!modelDir.isDirectory) continue
-            for (file in sortedFiles(modelDir)) {
-                if (!file.name.endsWith(".ncnn.param")) continue
-                if (isOcrNcnnParam(modelDir, file)) continue
-                val stem = file.name.removeSuffix(".ncnn.param")
-                val parent = file.parentFile ?: continue
-                val binFile = parent.resolve("$stem.ncnn.bin")
-                val jsonFile = parent.resolve("$stem.ncnn.json")
-                val missing = buildList {
-                    if (!binFile.isFile) add("$stem.ncnn.bin")
-                    if (!jsonFile.isFile) add("$stem.ncnn.json")
+        for (modelDir in modelDirs) {
+            for ((directory, entries) in sortedFiles(modelDir.resolve("ocr")).groupBy { it.parentFile }) {
+                val names = entries.mapNotNull { ncnnModelName(it.name, includeSidecar = false) }
+                    .filter { it in OCR_MODEL_NAMES }
+                    .toSortedSet()
+                for (stem in names) {
+                    val missing = NCNN_PAIR_SUFFIXES.map { "$stem$it" }
+                        .filterNot { directory.resolve(it).isFile }
+                    if (missing.isNotEmpty()) {
+                        errors += "${displayRelativePath(root, directory)}/$stem is missing ${missing.joinToString(", ")}"
+                    }
                 }
-                if (missing.isNotEmpty()) {
-                    errors += "${displayRelativePath(root, file)} is missing ${missing.joinToString(", ")} " +
-                        "(expect .ncnn.param/.ncnn.bin/.ncnn.json)"
-                    continue
+            }
+            for (kind in NON_OCR_MODEL_KINDS) {
+                for ((directory, entries) in sortedFiles(modelDir.resolve(kind)).groupBy { it.parentFile }) {
+                    val names = entries.mapNotNull { ncnnModelName(it.name, includeSidecar = true) }
+                        .toSortedSet()
+                    for (stem in names) {
+                        val missing = NCNN_SUFFIXES.map { "$stem$it" }
+                            .filterNot { directory.resolve(it).isFile }
+                        if (missing.isNotEmpty()) {
+                            errors += "${displayRelativePath(root, directory)}/$stem is missing ${missing.joinToString(", ")}"
+                            continue
+                        }
+                        validateSidecar(root, directory.resolve("$stem.ncnn.json"), requireInputShape = true)
+                            ?.let(errors::add)
+                    }
                 }
-                validateSidecar(root, jsonFile, requireInputShape = true)?.let(errors::add)
             }
         }
         return errors
@@ -165,11 +228,6 @@ object PiModelValidator {
         return null
     }
 
-    private fun isOcrNcnnParam(modelDir: File, file: File): Boolean {
-        val relative = file.toRelativeString(modelDir).replace('\\', '/')
-        return relative == "ocr/det.ncnn.param" || relative == "ocr/rec.ncnn.param"
-    }
-
     private fun isPositiveInteger(value: Any?): Boolean = when (value) {
         is Int -> value > 0
         is Long -> value > 0L
@@ -186,15 +244,13 @@ object PiModelValidator {
 
     private fun sortedFiles(dir: File): List<File> =
         dir.walkTopDown()
-            .onEnter { true }
             .filter { it.isFile }
             .sortedBy { it.invariantSeparatorsPath }
             .toList()
 
-    private fun resolveResourcePath(root: File, path: String): File {
-        val candidate = File(path)
-        return if (candidate.isAbsolute) candidate else root.resolve(path)
-    }
+    private fun modelRoot(root: File, path: String): File? =
+        root.resolve(path.replace('\\', '/')).resolve("model").canonicalFile
+            .takeIf { it.toPath().startsWith(root.toPath()) }
 
     private fun displayRelativePath(root: File, file: File): String =
         runCatching { file.canonicalFile.toRelativeString(root).replace('\\', '/') }

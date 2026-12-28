@@ -114,6 +114,15 @@ fn main() {
     let root = repo_root();
 
     println!("cargo:rerun-if-env-changed=MAAFW_VERSION");
+    println!("cargo:rerun-if-env-changed=MTA_INFERENCE_BACKEND");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        let backend = std::env::var("MTA_INFERENCE_BACKEND").unwrap_or_else(|_| "onnx".to_owned());
+        assert!(
+            matches!(backend.as_str(), "onnx" | "ncnn"),
+            "MTA_INFERENCE_BACKEND must be onnx or ncnn"
+        );
+        println!("cargo:rustc-env=MTA_INFERENCE_BACKEND={backend}");
+    }
     println!("cargo:rustc-env=MAAFW_VERSION={}", maa_framework_version());
     println!(
         "cargo:rustc-env=MTA_APP_TAG={}",

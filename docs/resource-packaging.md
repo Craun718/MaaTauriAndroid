@@ -21,6 +21,7 @@ MaaTauriAndroid 本身不包含业务资源。资源开发者写好 Project Inte
 scripts/setup.sh                  # arm64-v8a, ONNX
 scripts/setup.sh x86_64 onnx      # x86_64, ONNX
 scripts/setup.sh arm64-v8a ncnn    # arm64-v8a, NCNN
+scripts/setup.sh x86_64 ncnn      # x86_64, NCNN
 python3 scripts/build_maafw.py --profile /absolute/path/to/your-pi-profile.toml
 ```
 
@@ -148,7 +149,9 @@ profile 的 `inference_backend` 在构建期固定，接受 `"onnx"`（默认）
 
 ### 打包校验与日志排查
 
-- ONNX 的默认 OCR 需要 `model/ocr/det.onnx`、`rec.onnx` 和 `keys.txt`。资源准备脚本按需补齐 ONNX OCR，NCNN profile 需提供自己的 NCNN 模型。
+- ONNX 的默认 OCR 需要 `model/ocr/det.onnx`、`rec.onnx` 和 `keys.txt`。完整的自定义套件原样保留，自定义套件缺文件会报错。没有自定义 ONNX 模型时，资源准备脚本可从 MaaCommonAssets 复制整套默认模型。
+- NCNN 打包先保留资源自带的完整 NCNN 模型，再在 Gradle 的暂存目录中转换只有 ONNX 的模型。转换范围是适用于 Android 的资源及控制器附加资源内的 `model/ocr`、`model/detect` 和 `model/classify`。命名 OCR 目录可只带识别模型，`keys.txt` 要与识别模型同目录。
+- CI 使用 `scripts/requirements-ncnn.txt` 安装转换工具。MaaDeps v3.0.2 固定的 NCNN 源码版本是 `20260113`，对应使用此前发布的 PNNX `20260112`。检测和分类转换要求 ONNX 提供固定的单输入 NCHW 形状，并将模型元数据写入 `.ncnn.json`。
 - Gradle 按所选后端校验资源和适用的 Android 控制器附加资源，然后在生成的 PI 目录中移除另一后端的 OCR 和识别模型。模型缺失或 NCNN 元数据不合法会中断打包。
 - 运行日志会记录 `Using inference backend: NCNN (CPU) (triggered by Android build configuration)` 或 `Using inference backend: ONNXRuntime`。
 - 首次选用 NCNN 时，MTA 会在常驻准备线程上注册 OpenMP 根线程，避免重建 Tasker 时触发静态链接的 OpenMP 运行时反复关闭和初始化。成功后应用日志会记录 `Pinned NCNN OpenMP runtime on mta-app-preparation`，同一准备线程只记录一次。若运行日志出现 `Failed to pin NCNN OpenMP runtime`，本轮会继续使用 NCNN，仍有原生崩溃风险。下次选用 NCNN 时会重试尚未成功的注册。

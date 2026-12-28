@@ -157,6 +157,10 @@ val preparePiArchive = if (piProfile != null) {
         )
         extraEntries.set(piProfile.extraEntries)
         backend.set(inferenceBackend)
+        if (inferenceBackend == InferenceBackend.NCNN) {
+            modelConverter.set(rootProject.file("../../../scripts/convert_onnx_to_ncnn.py"))
+            modelConverterRequirements.set(rootProject.file("../../../scripts/requirements-ncnn.txt"))
+        }
         piProfile.mirrorchyanRid?.let { mirrorchyanRid.set(it) }
         destination.set(piRootDir)
         doLast {

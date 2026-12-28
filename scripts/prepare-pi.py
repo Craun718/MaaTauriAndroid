@@ -122,7 +122,17 @@ def copy_common_ocr(
         return
 
     target = destination / resource_path / "model" / "ocr"
-    if any((target / name).is_file() for name in ("det.onnx", "rec.onnx")):
+    ncnn_models = ("det.ncnn.param", "rec.ncnn.param")
+    if os.environ.get("MTA_INFERENCE_BACKEND") == "ncnn" and any(
+        (target / name).is_file() for name in ncnn_models
+    ):
+        return
+    required = ("det.onnx", "rec.onnx", "keys.txt")
+    if any((target / name).is_file() for name in required):
+        missing = [name for name in required if not (target / name).is_file()]
+        if missing:
+            msg = f"{target}: incomplete custom ONNX OCR set; missing {', '.join(missing)}"
+            raise RuntimeError(msg)
         return
 
     sources = sorted(
@@ -134,7 +144,7 @@ def copy_common_ocr(
         raise RuntimeError(f"no zh_cn OCR model found under {common_ocr}")
 
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("det.onnx", "rec.onnx", "keys.txt"):
+    for name in required:
         shutil.copy2(sources[0] / name, target / name)
 
 
@@ -194,7 +204,7 @@ def assemble_assets_layout(project: Path) -> Path:
             shutil.copy2(child, destination / child.name)
 
     resource_path = first_resource_path(interface)
-    if resource_path is not None and os.environ.get("MTA_INFERENCE_BACKEND", "onnx") == "onnx":
+    if resource_path is not None:
         copy_common_ocr(project, resource_path, destination)
     copy_tree(agent, destination / "agent")
 

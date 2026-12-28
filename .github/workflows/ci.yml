@@ -35,6 +35,8 @@ jobs:
             common:
               - 'scripts/build-resource.py'
               - 'scripts/build_maafw.py'
+              - 'scripts/convert_onnx_to_ncnn.py'
+              - 'scripts/requirements-ncnn.txt'
               - 'scripts/maafw/**'
               - 'src-tauri/build.rs'
               - 'scripts/prepare-pi.py'
@@ -278,15 +280,47 @@ jobs:
           export NDK_HOME="$ANDROID_NDK_HOME"
           version="$(cat .maafwversion)"
           pnpm install --frozen-lockfile
+          python3 -m pip install -r scripts/requirements-ncnn.txt
+          pi_root="$RUNNER_TEMP/inference-pi"
+          ocr_dir="$pi_root/resource/base/model/ocr"
+          mkdir -p "$ocr_dir"
+          printf '%s\n' '{"interface_version":2,"name":"inference-smoke","resource":[{"name":"base","path":["resource/base"]}]}' > "$pi_root/interface.json"
+          models="https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v6/small"
+          for model in det.onnx rec.onnx keys.txt; do
+            curl --fail --silent --show-error --location "$models/$model" --output "$ocr_dir/$model"
+          done
           for backend in onnx ncnn; do
             destination=".cache/maafw-android/$version/$backend"
             mkdir -p "$destination"
             mv ".cache/smoke-maafw/maafw-android-$backend-arm64-v8a" "$destination/arm64-v8a"
-            MTA_INFERENCE_BACKEND="$backend" pnpm tauri android build --target aarch64 --apk --debug --split-per-abi
+            profile="$RUNNER_TEMP/inference-smoke.toml"
+            printf 'pi_assets = "%s"\ninference_backend = "%s"\n' "$pi_root" "$backend" > "$profile"
+            printf 'sdk.dir=%s\npi.profile=%s\n' "$ANDROID_HOME" "$profile" > src-tauri/gen/android/local.properties
+            pnpm tauri android build --target aarch64 --apk --debug --split-per-abi
             apk_dir="src-tauri/gen/android/app/build/outputs/apk"
             apk="$(find "$apk_dir" -name 'app-arm64-debug.apk' -print -quit)"
             test -n "$apk"
             python3 scripts/build_maafw.py --backend "$backend" --verify-apk "$apk"
+            unzip -p "$apk" assets/pi.zip > "$RUNNER_TEMP/inference-pi.zip"
+            entries="$(unzip -Z1 "$RUNNER_TEMP/inference-pi.zip")"
+            model_prefix=resource/base/model/ocr
+            if [[ "$backend" == "ncnn" ]]; then
+              for file in det.ncnn.param det.ncnn.bin rec.ncnn.param rec.ncnn.bin keys.txt; do
+                grep -Fxq "$model_prefix/$file" <<< "$entries"
+              done
+              if grep -Eq '^resource/base/model/ocr/.*[.]onnx$' <<< "$entries"; then
+                echo "NCNN APK contains ONNX OCR models" >&2
+                exit 1
+              fi
+            else
+              for file in det.onnx rec.onnx keys.txt; do
+                grep -Fxq "$model_prefix/$file" <<< "$entries"
+              done
+              if grep -Eq '^resource/base/model/ocr/.*[.]ncnn[.](param|bin|json)$' <<< "$entries"; then
+                echo "ONNX APK contains NCNN OCR models" >&2
+                exit 1
+              fi
+            fi
           done
 
   m9a-android:
@@ -342,6 +376,9 @@ jobs:
         with:
           name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
           path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+      - name: Install NCNN model conversion tools
+        if: steps.inference.outputs.backend == 'ncnn'
+        run: python3 -m pip install -r scripts/requirements-ncnn.txt
 
       - uses: actions/setup-java@v6
         with:
@@ -526,6 +563,9 @@ jobs:
         with:
           name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
           path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+      - name: Install NCNN model conversion tools
+        if: steps.inference.outputs.backend == 'ncnn'
+        run: python3 -m pip install -r scripts/requirements-ncnn.txt
 
       - uses: actions/setup-java@v6
         with:
@@ -683,6 +723,9 @@ jobs:
         with:
           name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
           path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+      - name: Install NCNN model conversion tools
+        if: steps.inference.outputs.backend == 'ncnn'
+        run: python3 -m pip install -r scripts/requirements-ncnn.txt
 
       - uses: actions/setup-java@v6
         with:
@@ -845,6 +888,9 @@ jobs:
         with:
           name: maafw-android-${{ steps.inference.outputs.backend }}-${{ env.ANDROID_ABI }}
           path: .cache/maafw-android/${{ env.MAAFW_VERSION }}/${{ steps.inference.outputs.backend }}/${{ env.ANDROID_ABI }}
+      - name: Install NCNN model conversion tools
+        if: steps.inference.outputs.backend == 'ncnn'
+        run: python3 -m pip install -r scripts/requirements-ncnn.txt
 
       - uses: actions/setup-java@v6
         with:

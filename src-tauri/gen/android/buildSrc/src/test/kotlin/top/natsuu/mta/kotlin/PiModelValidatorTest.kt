@@ -130,6 +130,88 @@ class PiModelValidatorTest {
     }
 
     @Test
+    fun validatesNamedOcrInItsOwnDirectoryAndAllowsRecognitionOnly() {
+        val named = "resource/base/model/ocr/ja"
+        val files = completeOcrFiles + mapOf(
+            "$named/rec.ncnn.param" to "param",
+            "$named/rec.ncnn.bin" to "bin",
+            "$named/keys.txt" to "keys",
+        )
+        val valid = project(minimal(), files)
+        assertTrue(PiModelValidator.validate(valid, InferenceBackend.NCNN).isEmpty())
+        val invalid = project(minimal(), files + ("$named/rec.ncnn.json" to "[]"))
+        assertTrue(PiModelValidator.validate(invalid, InferenceBackend.NCNN).any {
+            it.contains("ocr/ja/rec.ncnn.json")
+        })
+        val missingKeys = project(minimal(), files - "$named/keys.txt")
+        assertTrue(PiModelValidator.validate(missingKeys, InferenceBackend.NCNN).any {
+            it.contains("ocr/ja/keys.txt")
+        })
+    }
+
+    @Test
+    fun ignoresNonFrameworkModelsUnderOcrDirectory() {
+        val root = project(
+            minimal(),
+            completeOcrFiles + mapOf(
+                "resource/base/model/ocr/custom.ncnn.param" to "param",
+                "resource/base/model/ocr/custom.ncnn.json" to "{}",
+            ),
+        )
+        assertTrue(PiModelValidator.validate(root, InferenceBackend.NCNN).isEmpty())
+    }
+
+    @Test
+    fun validatesOverlayResourcePathsTogetherWhileKeepingNcnnPairsCoLocated() {
+        val overlayInterface = """{
+            "interface_version": 2,
+            "resource": [{"name": "base", "path": ["./resource/base", "./resource/overlay"]}]
+        }"""
+        val partialOverlay = project(
+            overlayInterface,
+            completeOcrFiles + mapOf(
+                "resource/overlay/model/ocr/rec.ncnn.param" to "override-param",
+                "resource/overlay/model/ocr/rec.ncnn.bin" to "override-bin",
+                "resource/base/model/detect/yolo.onnx" to "onnx",
+                "resource/overlay/model/detect/yolo.ncnn.param" to "param",
+                "resource/overlay/model/detect/yolo.ncnn.bin" to "bin",
+                "resource/overlay/model/detect/yolo.ncnn.json" to """{"input_shape":[1,3,640,640]}""",
+            ),
+        )
+        assertTrue(PiModelValidator.validate(partialOverlay, InferenceBackend.NCNN).isEmpty())
+        assertTrue(
+            PiModelValidator.validate(
+                project(
+                    overlayInterface,
+                    mapOf(
+                        "resource/base/model/ocr/det.onnx" to "det",
+                        "resource/base/model/ocr/rec.onnx" to "rec",
+                        "resource/base/model/ocr/keys.txt" to "keys",
+                        "resource/base/model/detect/yolo.onnx" to "onnx",
+                        "resource/overlay/model/detect/yolo.ncnn.param" to "param",
+                        "resource/overlay/model/detect/yolo.ncnn.bin" to "bin",
+                        "resource/overlay/model/detect/yolo.ncnn.json" to """{"input_shape":[1,3,640,640]}""",
+                    ),
+                ),
+                InferenceBackend.ONNX,
+            ).isEmpty(),
+        )
+
+        val splitPair = project(
+            overlayInterface,
+            mapOf(
+                "resource/base/model/ocr/det.ncnn.param" to "param",
+                "resource/overlay/model/ocr/det.ncnn.bin" to "bin",
+                "resource/overlay/model/ocr/rec.ncnn.param" to "param",
+                "resource/overlay/model/ocr/rec.ncnn.bin" to "bin",
+                "resource/overlay/model/ocr/keys.txt" to "keys",
+            ),
+        )
+        val splitErrors = PiModelValidator.validate(splitPair, InferenceBackend.NCNN)
+        assertTrue(splitErrors.any { it.contains("det.ncnn.bin") })
+    }
+
+    @Test
     fun prunesOnlyFrameworkModelsForTheOtherBackend() {
         val ocrRoot = "resource/base/model/ocr"
         val files = completeOcrFiles + mapOf(

@@ -63,11 +63,13 @@ object AgentRuntimeZip {
                 require(actualVersion != null && normalizedRelease(actualVersion) == normalizedRelease(expectedVersion)) {
                     "agent runtime MaaFramework is $actualVersion, expected $expectedVersion: $file"
                 }
-            } else if (officialLibraries != null) {
-                // Legacy compiled ZIPs carry no version; compare them only when
-                // the APK uses the standard downloaded native distribution.
+            } else {
+                val referenceDir = requireNotNull(officialLibraries) {
+                    "Legacy agent runtime $file needs official MaaFramework $expectedVersion libraries. " +
+                        "Run scripts/fetch-maafw.sh $abi or repack the runtime with a version manifest."
+                }
                 bundledLibraries.forEach { (name, entry) ->
-                    val reference = officialLibraries.resolve(name)
+                    val reference = referenceDir.resolve(name)
                     require(reference.isFile &&
                         sha256(archive.getInputStream(entry)).contentEquals(sha256(reference.inputStream()))) {
                         "legacy agent runtime $name differs from MaaFramework $expectedVersion; rebuild $file"

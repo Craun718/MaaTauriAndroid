@@ -67,6 +67,9 @@ class AgentRuntimeZipTest {
         assertThrows(IllegalArgumentException::class.java) {
             AgentRuntimeZip.validate(compiled, abi, release, native)
         }
-        AgentRuntimeZip.validate(compiled, abi, release, null)
+        val missingReference = assertThrows(IllegalArgumentException::class.java) {
+            AgentRuntimeZip.validate(compiled, abi, release, null)
+        }
+        assertTrue(missingReference.message.orEmpty().contains("scripts/fetch-maafw.sh"))
     }
 }

@@ -234,7 +234,7 @@ python3 src-tauri/profiles/pack_agent_bundle.py \
 
 > 注意：原生库版本由根目录 `.maafwversion` 声明（当前为 `v6.0.0`），通过 `MAAFW_VERSION` 传入构建；`MAAFW_CORE_REPO` 和 `MAAFW_CORE_TAG` 把 core 固定在 `agent-core-3.13.15-maafw6.0.0`，所以 bundle 里的 Python `maa` 包保持 `6.0.0`，core 自带副本会优先于 `requirements.txt` 中的 `maafw` 固定版本。Python agent 通过 AgentClient/Server IPC 与本机 agent 原生库通信，应使用同版客户端和服务端；MaaFW 6 的协议不能与 5.x 混用。
 
-复用 ZIP 时，APK 构建会核对目标 ABI 与 Python core 清单中的 MaaFramework 版本；不匹配时请重建 ZIP。MTA 的编译型打包器会从标准原生库目录的版本标记写入独立清单，不需要 Python core。若复用不带清单的旧编译型 ZIP，且 APK 使用标准下载的原生库，Gradle 会比对 ZIP 的两份 Agent 动态库；不匹配时请重新打包。
+复用 ZIP 时，APK 构建会核对目标 ABI 与 Python core 清单中的 MaaFramework 版本；不匹配时请重建 ZIP。MTA 的编译型打包器会从标准原生库目录的版本标记写入独立清单，不需要 Python core。复用不带清单的旧编译型 ZIP 时，Gradle 会比对 ZIP 的两份 Agent 动态库。直接使用 Gradle 打包前，先用 `scripts/fetch-maafw.sh <ABI>` 准备官方参考库，也可重新打包 Agent ZIP 以生成版本清单。
 
 ### 编译型（C++ / Go / Rust）
 

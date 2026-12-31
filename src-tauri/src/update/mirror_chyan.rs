@@ -134,6 +134,14 @@ async fn latest(
     release_from_data(latest_data(client, rid, channel, current_version, cdk).await?)
 }
 
+fn mirror_arch(arch: &str) -> Result<&'static str, UpdateError> {
+    match arch {
+        "aarch64" => Ok("arm64"),
+        "x86_64" => Ok("amd64"),
+        _ => Err(UpdateError::new(UpdateFailure::Internal, "unsupported arch")),
+    }
+}
+
 async fn latest_data(
     client: &dyn UpdateHttpClient,
     rid: &str,
@@ -153,7 +161,7 @@ async fn latest_data(
         query.append_pair("channel", channel);
         query.append_pair("current_version", current_version);
         query.append_pair("os", "android");
-        query.append_pair("arch", "arm64");
+        query.append_pair("arch", mirror_arch(std::env::consts::ARCH)?);
         // MirrorChyan identifies integrations by the plain application name.
         query.append_pair("user_agent", crate::version::APP_NAME);
         if let Some(cdk) = cdk {
@@ -280,6 +288,13 @@ mod tests {
         format!(r#"{{"code": {code}, "message": "{message}", "data": {data}}}"#)
     }
 
+    #[test]
+    fn mirror_arch_maps_supported_abis_and_rejects_unknown_architectures() {
+        assert_eq!(mirror_arch("aarch64").unwrap(), "arm64");
+        assert_eq!(mirror_arch("x86_64").unwrap(), "amd64");
+        assert!(mirror_arch("arm").is_err());
+    }
+
     #[tokio::test]
     async fn check_is_anonymous_and_carries_the_expected_query() {
         let client = StubClient::new().with_body(
@@ -298,7 +313,12 @@ mod tests {
         assert!(url.contains("channel=stable"));
         assert!(url.contains("current_version=1.0.0"));
         assert!(url.contains("os=android"));
-        assert!(url.contains("arch=arm64"));
+        let expected_arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        assert!(url.contains(&format!("arch={expected_arch}")));
         assert!(url.contains("user_agent=MaaTauriAndroid"));
         assert!(!url.contains("user_agent=MaaTauriAndroid%2F"));
         assert!(!url.contains("cdk"));

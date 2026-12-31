@@ -138,7 +138,10 @@ fn mirror_arch(arch: &str) -> Result<&'static str, UpdateError> {
     match arch {
         "aarch64" => Ok("arm64"),
         "x86_64" => Ok("amd64"),
-        _ => Err(UpdateError::new(UpdateFailure::Internal, "unsupported arch")),
+        _ => Err(UpdateError::new(
+            UpdateFailure::Internal,
+            "unsupported arch",
+        )),
     }
 }
 

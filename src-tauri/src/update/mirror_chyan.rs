@@ -149,6 +149,25 @@ async fn latest_data(
     current_version: &str,
     cdk: Option<&str>,
 ) -> Result<MirrorData, UpdateError> {
+    latest_data_for_arch(
+        client,
+        rid,
+        channel,
+        current_version,
+        cdk,
+        std::env::consts::ARCH,
+    )
+    .await
+}
+
+async fn latest_data_for_arch(
+    client: &dyn UpdateHttpClient,
+    rid: &str,
+    channel: &str,
+    current_version: &str,
+    cdk: Option<&str>,
+    arch: &str,
+) -> Result<MirrorData, UpdateError> {
     let mut url =
         url::Url::parse(&format!("{MIRRORCHYAN_API_BASE}/{rid}/latest")).map_err(|error| {
             UpdateError::new(
@@ -161,7 +180,7 @@ async fn latest_data(
         query.append_pair("channel", channel);
         query.append_pair("current_version", current_version);
         query.append_pair("os", "android");
-        query.append_pair("arch", mirror_arch(std::env::consts::ARCH)?);
+        query.append_pair("arch", mirror_arch(arch)?);
         // MirrorChyan identifies integrations by the plain application name.
         query.append_pair("user_agent", crate::version::APP_NAME);
         if let Some(cdk) = cdk {
@@ -293,6 +312,31 @@ mod tests {
         assert_eq!(mirror_arch("aarch64").unwrap(), "arm64");
         assert_eq!(mirror_arch("x86_64").unwrap(), "amd64");
         assert!(mirror_arch("arm").is_err());
+    }
+
+    #[tokio::test]
+    async fn latest_data_sends_the_expected_arch_for_each_abi() {
+        for (arch, expected) in [("aarch64", "arm64"), ("x86_64", "amd64")] {
+            let client = StubClient::new().with_body(
+                "latest",
+                200,
+                envelope_json(0, "success", r#"{"version_name": "1.2.3"}"#),
+            );
+            latest_data_for_arch(&client, "m9a", "stable", "1.0.0", None, arch)
+                .await
+                .unwrap();
+
+            let requested = client.requested_urls();
+            assert_eq!(requested.len(), 1);
+            let url = url::Url::parse(&requested[0]).unwrap();
+            let actual: Vec<_> = url
+                .query_pairs()
+                .filter(|(key, _)| key == "arch")
+                .map(|(_, value)| value)
+                .collect();
+            assert_eq!(actual.len(), 1);
+            assert_eq!(actual[0].as_ref(), expected);
+        }
     }
 
     #[tokio::test]

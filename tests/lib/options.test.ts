@@ -422,4 +422,51 @@ describe("optionValueSummary", () => {
       { label: "Dodge", detail: "" },
     ]);
   });
+
+  it("masks non-empty password input values without leaking length", () => {
+    const credentials: OptionDefinition = {
+      kind: "input",
+      name: "credentials",
+      label: "Credentials",
+      inputs: [
+        {
+          name: "username",
+          label: "Username",
+          inputType: "text",
+          pipelineType: "string",
+          password: false,
+        },
+        {
+          name: "password",
+          label: "Password",
+          inputType: "text",
+          pipelineType: "string",
+          password: true,
+        },
+        {
+          name: "token",
+          label: "Token",
+          inputType: "text",
+          pipelineType: "string",
+          password: true,
+        },
+      ],
+      applicability,
+    };
+
+    expect(
+      optionValueSummary(credentials, {
+        type: "inputs",
+        values: {
+          username: "alice",
+          password: "super-secret-value",
+          token: "",
+        },
+      }),
+    ).toEqual([
+      { label: "Username", detail: "alice" },
+      { label: "Password", detail: "••••••" },
+      { label: "Token", detail: "" },
+    ]);
+  });
 });

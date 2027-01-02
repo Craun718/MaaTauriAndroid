@@ -57,13 +57,22 @@ object ScheduleAlarmManager {
     }
 
     @Synchronized
-    fun sync(context: Context) {
+    fun sync(context: Context): Boolean {
+        val json = RuntimeBridge.scheduleRulesJson() ?: return false
+        return syncSchedules(context, allSchedulesFromJson(json))
+    }
+
+    @Synchronized
+    fun resyncIfExactAlarmAllowed(context: Context) {
+        val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+        val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarm.canScheduleExactAlarms()
+        if (!exactAllowed) return
         val json = RuntimeBridge.scheduleRulesJson() ?: return
         syncSchedules(context, allSchedulesFromJson(json))
     }
 
-    private fun syncSchedules(context: Context, rules: List<ScheduledTrigger>, authoritative: Boolean = true) {
-        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+    private fun syncSchedules(context: Context, rules: List<ScheduledTrigger>, authoritative: Boolean = true): Boolean {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
         val stateFile = File(context.filesDir, "schedule-alarm-state.json")
         val previous = allSchedulesFromJson(stateFile.readTextOrNull())
         val evidence = ScheduleEvidence.read(evidenceFile(context))
@@ -75,7 +84,8 @@ object ScheduleAlarmManager {
         val now = System.currentTimeMillis()
         evidence.collectMissed(now, now - android.os.SystemClock.elapsedRealtime())
         val registeredModes = mutableSetOf<String>()
-        val registered = rules.filter { it.scheduledAtMs > System.currentTimeMillis() }.filter { trigger ->
+        val dueRules = rules.filter { it.scheduledAtMs > System.currentTimeMillis() }
+        val registered = dueRules.filter { trigger ->
             runCatching { registeredModes.add(schedule(context, alarmManager, trigger)) }
                 .onFailure {
                     alarmManager.cancel(operation(context, trigger.ruleId, 0L))
@@ -83,7 +93,8 @@ object ScheduleAlarmManager {
                 }
                 .isSuccess
         }
-        evidence.alarmMode = registeredModes.singleOrNull() ?: if (registeredModes.isEmpty()) evidence.alarmMode else "mixed"
+        val allRegistered = registered.size == dueRules.size
+        evidence.alarmMode = registeredModes.singleOrNull() ?: if (registeredModes.isEmpty()) "none" else "mixed"
         evidence.replaceArmed(registered.map { AlarmIdentity(it.ruleId, it.scheduledAtMs) }, now)
         writeScheduleFile(evidenceFile(context), evidence.json().toString())
         writeScheduleFile(stateFile, JSONArray(rules.map { rule ->
@@ -100,6 +111,7 @@ object ScheduleAlarmManager {
                 }.getOrDefault(false)) iterator.remove()
         }
         writeScheduleFile(evidenceFile(context), evidence.json().toString())
+        return allRegistered
     }
 
     @Synchronized
@@ -136,29 +148,47 @@ object ScheduleAlarmManager {
         }).toString())
     }
 
+    internal fun scheduleWithExactAlarmCheck(
+        canUseExact: Boolean,
+        setExact: () -> Unit,
+        setAlarmClock: () -> Unit,
+    ): String {
+        if (!canUseExact) {
+            throw SecurityException("Exact alarm permission is not granted")
+        }
+        return try {
+            setExact()
+            "exact"
+        } catch (error: SecurityException) {
+            // Some OEM builds answer the capability check affirmatively and
+            // still reject setExactAndAllowWhileIdle; try setAlarmClock only
+            // when the system claims exact alarms are allowed.
+            Log.w(TAG, "Exact alarm rejected; falling back to the alarm clock", error)
+            setAlarmClock()
+            "alarmClock"
+        }
+    }
+
     private fun schedule(context: Context, alarmManager: AlarmManager, trigger: ScheduledTrigger): String {
         val operation = operation(context, trigger.ruleId, trigger.scheduledAtMs)
         val canUseExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             alarmManager.canScheduleExactAlarms()
-        if (canUseExact) {
-            try {
+        return scheduleWithExactAlarmCheck(
+            canUseExact = canUseExact,
+            setExact = {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     trigger.scheduledAtMs,
                     operation,
                 )
-                return "exact"
-            } catch (error: SecurityException) {
-                // Some OEM builds answer the capability check affirmatively and
-                // still reject the exact set; the alarm-clock form needs no grant.
-                Log.w(TAG, "Exact alarm rejected; falling back to the alarm clock", error)
-            }
-        }
-        alarmManager.setAlarmClock(
-            AlarmManager.AlarmClockInfo(trigger.scheduledAtMs, null),
-            operation,
+            },
+            setAlarmClock = {
+                alarmManager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(trigger.scheduledAtMs, null),
+                    operation,
+                )
+            },
         )
-        return "alarmClock"
     }
 
     private fun operation(context: Context, ruleId: String, scheduledAtMs: Long): PendingIntent {

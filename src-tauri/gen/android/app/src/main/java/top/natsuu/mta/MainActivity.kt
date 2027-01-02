@@ -94,6 +94,7 @@ class MainActivity : TauriActivity() {
     super.onResume()
     RuntimeBridge.setDisplayActivityResumed(true)
     AppPreparationManager.connectControl()
+    runCatching { ScheduleAlarmManager.resyncIfExactAlarmAllowed(this) }
   }
 
   override fun onPause() {

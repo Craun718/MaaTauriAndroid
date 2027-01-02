@@ -113,4 +113,38 @@ class ScheduleAlarmManagerTest {
         assertEquals(ScheduleAlarmManager.requestCode("rule"), ScheduleAlarmManager.requestCode("rule"))
         assertTrue(ScheduleAlarmManager.requestCode("rule") > 0)
     }
+
+    @Test(expected = SecurityException::class)
+    fun rejectsSchedulingWhenExactAlarmPermissionIsDeniedWithoutCallingAlarmClock() {
+        var alarmClockCalled = false
+        try {
+            ScheduleAlarmManager.scheduleWithExactAlarmCheck(
+                canUseExact = false,
+                setExact = { throw AssertionError("setExact must not be called") },
+                setAlarmClock = { alarmClockCalled = true },
+            )
+        } finally {
+            assertTrue(!alarmClockCalled)
+        }
+    }
+
+    @Test
+    fun usesExactAlarmWhenAllowedAndFallsBackOnlyForOemSecurityException() {
+        assertEquals(
+            "exact",
+            ScheduleAlarmManager.scheduleWithExactAlarmCheck(
+                canUseExact = true,
+                setExact = {},
+                setAlarmClock = { throw AssertionError("setAlarmClock must not be called") },
+            ),
+        )
+        assertEquals(
+            "alarmClock",
+            ScheduleAlarmManager.scheduleWithExactAlarmCheck(
+                canUseExact = true,
+                setExact = { throw SecurityException("oem quirk") },
+                setAlarmClock = {},
+            ),
+        )
+    }
 }

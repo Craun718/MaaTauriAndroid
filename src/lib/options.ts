@@ -242,14 +242,27 @@ export function activeRun(configuration: UserConfiguration) {
   );
 }
 
+export function compatibleResources(
+  project: Project,
+  controller: ControllerDefinition | undefined = activeController(project),
+): ResourceDefinition[] {
+  if (!controller) return project.resources;
+  return project.resources.filter(
+    (resource) =>
+      resource.controllers.length === 0 ||
+      resource.controllers.includes(controller.name),
+  );
+}
+
 export function activeResource(
   project: Project,
   configuration: UserConfiguration,
 ): ResourceDefinition | undefined {
+  const compatible = compatibleResources(project);
   return (
-    project.resources.find(
+    compatible.find(
       (resource) => resource.name === configuration.activeResource,
-    ) ?? project.resources[0]
+    ) ?? compatible[0]
   );
 }
 

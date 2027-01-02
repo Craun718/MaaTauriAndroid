@@ -926,10 +926,9 @@ pub fn validate_ocr_models(
 ) -> Result<(), RuntimeError> {
     for resource in resources {
         #[cfg(target_os = "android")]
-        if !resource.controllers.is_empty()
-            && !controllers
-                .iter()
-                .any(|controller| resource.controllers.contains(&controller.name))
+        if !controllers
+            .iter()
+            .any(|controller| resource.supports_controller(&controller.name))
         {
             continue;
         }

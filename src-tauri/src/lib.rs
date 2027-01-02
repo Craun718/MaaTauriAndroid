@@ -625,12 +625,17 @@ fn normalize_configuration(project: &Project, configuration: &mut UserConfigurat
             .retain(|name, _| declared.contains(name));
     }
 
-    if !project
+    let controller_name = project.controllers.first().map(|item| item.name.as_str());
+    let compatible_resources: Vec<&crate::domain::types::ResourceDefinition> = project
         .resources
+        .iter()
+        .filter(|resource| controller_name.is_none_or(|name| resource.supports_controller(name)))
+        .collect();
+    if !compatible_resources
         .iter()
         .any(|resource| Some(&resource.name) == configuration.active_resource.as_ref())
     {
-        configuration.active_resource = project.resources.first().map(|item| item.name.clone());
+        configuration.active_resource = compatible_resources.first().map(|item| item.name.clone());
     }
 
     if configuration.active_run_configuration_id.is_none()
@@ -5386,6 +5391,31 @@ mod tests {
         normalize_configuration(&project, &mut configuration);
 
         assert_eq!(configuration.background_image, None);
+    }
+
+    #[test]
+    fn normalize_configuration_switches_incompatible_resource_to_first_compatible() {
+        let mut project = project();
+        let active_controller = project.controllers[0].name.clone();
+        let mut win_only = project.resources[0].clone();
+        win_only.name = "Windows".to_string();
+        win_only.controllers = vec!["Win32".to_string()];
+
+        let mut android_res = project.resources[0].clone();
+        android_res.name = "Android".to_string();
+        android_res.controllers = vec![active_controller];
+
+        project.resources = vec![win_only, android_res];
+
+        let mut configuration = UserConfiguration::default();
+        configuration.active_resource = Some("Windows".to_string());
+        normalize_configuration(&project, &mut configuration);
+        assert_eq!(configuration.active_resource.as_deref(), Some("Android"));
+
+        // When no resource supports the active controller, clear the selection.
+        project.resources.retain(|res| res.name == "Windows");
+        normalize_configuration(&project, &mut configuration);
+        assert_eq!(configuration.active_resource, None);
     }
 
     #[test]

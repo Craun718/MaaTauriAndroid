@@ -10,6 +10,13 @@ pub enum ResolverError {
     NoController,
     #[error("resource is not selected")]
     NoResource,
+    #[error("resource {resource} is not compatible with controller {controller}")]
+    IncompatibleResource {
+        resource: String,
+        controller: String,
+    },
+    #[error("no resource is compatible with controller {0}")]
+    NoCompatibleResource(String),
     #[error("unknown run configuration: {0}")]
     UnknownRunConfiguration(String),
     #[error("unknown option: {0}")]
@@ -44,12 +51,33 @@ pub fn resolve_run(
         .controllers
         .first()
         .ok_or(ResolverError::NoController)?;
-    let resource = project
-        .resources
-        .iter()
-        .find(|item| Some(&item.name) == configuration.active_resource.as_ref())
-        .or_else(|| project.resources.first())
-        .ok_or(ResolverError::NoResource)?;
+    if project.resources.is_empty() {
+        return Err(ResolverError::NoResource);
+    }
+    let resource = match configuration.active_resource.as_ref() {
+        Some(name) => {
+            if let Some(selected) = project.resources.iter().find(|item| &item.name == name) {
+                if !selected.supports_controller(&controller.name) {
+                    return Err(ResolverError::IncompatibleResource {
+                        resource: selected.name.clone(),
+                        controller: controller.name.clone(),
+                    });
+                }
+                selected
+            } else {
+                project
+                    .resources
+                    .iter()
+                    .find(|item| item.supports_controller(&controller.name))
+                    .ok_or_else(|| ResolverError::NoCompatibleResource(controller.name.clone()))?
+            }
+        }
+        None => project
+            .resources
+            .iter()
+            .find(|item| item.supports_controller(&controller.name))
+            .ok_or_else(|| ResolverError::NoCompatibleResource(controller.name.clone()))?,
+    };
     let configured_tasks = configuration
         .run_configurations
         .iter()
@@ -1208,5 +1236,50 @@ mod tests {
         )
         .expect_err("a time without zero padding should fail");
         assert!(error.to_string().contains("HH:mm"));
+    }
+
+    #[test]
+    fn enforces_resource_controller_compatibility() {
+        let mut project = fixture_project();
+        let active_controller = project.controllers[0].name.clone();
+        let mut win_only = project.resources[0].clone();
+        win_only.name = "Windows".to_string();
+        win_only.label = "Windows".to_string();
+        win_only.controllers = vec!["Win32".to_string()];
+
+        let mut android_res = project.resources[0].clone();
+        android_res.name = "Android".to_string();
+        android_res.label = "Android".to_string();
+        android_res.controllers = vec![active_controller.clone()];
+
+        project.resources = vec![win_only, android_res];
+
+        // Explicit incompatible resource must be rejected.
+        let mut explicit_bad = configuration(&project, "normal", None, "Yes");
+        explicit_bad.active_resource = Some("Windows".to_string());
+        assert!(matches!(
+            resolve_run(&project, &explicit_bad),
+            Err(ResolverError::IncompatibleResource { .. })
+        ));
+
+        // Missing or unknown resource picks the first compatible resource.
+        let mut missing = configuration(&project, "normal", None, "Yes");
+        missing.active_resource = None;
+        let resolved = resolve_run(&project, &missing).expect("should fall back to Android");
+        assert_eq!(resolved.resource.name, "Android");
+
+        let mut unknown = configuration(&project, "normal", None, "Yes");
+        unknown.active_resource = Some("DoesNotExist".to_string());
+        let resolved = resolve_run(&project, &unknown).expect("should fall back to Android");
+        assert_eq!(resolved.resource.name, "Android");
+
+        // No compatible resource returns NoCompatibleResource.
+        project.resources.retain(|res| res.name == "Windows");
+        let mut none_ok = configuration(&project, "normal", None, "Yes");
+        none_ok.active_resource = None;
+        assert!(matches!(
+            resolve_run(&project, &none_ok),
+            Err(ResolverError::NoCompatibleResource(_))
+        ));
     }
 }

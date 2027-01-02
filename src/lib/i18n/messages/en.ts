@@ -284,6 +284,8 @@ export const en = {
   applyPreset: "Apply",
   toggleOn: "On",
   requiresOtherController: "Requires a different controller or resource.",
+  noCompatibleResource:
+    "No resource is compatible with the current controller.",
   taskConfigLocked: "Task configuration is locked while a run is in progress.",
   taskActionsTitle: "Task actions: {task}",
   runCurrentTask: "Run this task",

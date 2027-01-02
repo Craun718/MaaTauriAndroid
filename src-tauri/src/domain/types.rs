@@ -61,6 +61,12 @@ pub struct ResourceDefinition {
     pub raw: Value,
 }
 
+impl ResourceDefinition {
+    pub fn supports_controller(&self, controller: &str) -> bool {
+        self.controllers.is_empty() || self.controllers.iter().any(|item| item == controller)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupDefinition {

@@ -139,6 +139,7 @@ export const zh: Record<MessageKey, string> = {
   applyPreset: "启用",
   toggleOn: "启用",
   requiresOtherController: "需要其他控制器或资源。",
+  noCompatibleResource: "没有兼容当前控制器的资源。",
   taskConfigLocked: "任务运行中，任务配置已锁定，仅可查看详情。",
   taskActionsTitle: "任务操作：{task}",
   runCurrentTask: "执行当前任务",

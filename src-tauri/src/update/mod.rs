@@ -26,7 +26,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
-use crate::version::APP_VERSION;
+use crate::version::{APP_VERSION, RESOURCE_TAG};
+
+/// Returns the version string representing the installed resource APK when
+/// `resource_tag` is non-empty, otherwise falls back to the shell `app_version`
+/// for standalone shell builds.
+fn installed_version_from(resource_tag: &str, app_version: &str) -> String {
+    let trimmed = resource_tag.trim();
+    if trimmed.is_empty() {
+        app_version.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn installed_version() -> String {
+    installed_version_from(RESOURCE_TAG, APP_VERSION)
+}
 use downloader::DownloadOutcome;
 use http::{ReqwestUpdateClient, UpdateHttpClient};
 use rate::TransferRateMeter;
@@ -120,9 +136,13 @@ pub struct UpdateStatus {
 
 impl UpdateStatus {
     fn new(phase: UpdatePhase) -> Self {
+        Self::with_version(phase, installed_version())
+    }
+
+    fn with_version(phase: UpdatePhase, current_version: String) -> Self {
         Self {
             phase,
-            current_version: APP_VERSION.to_string(),
+            current_version,
             latest_version: None,
             release_note: None,
             failure: None,
@@ -211,8 +231,14 @@ impl Default for UpdateState {
 
 impl UpdateState {
     pub fn with_client(client: Arc<dyn UpdateHttpClient>) -> Self {
+        Self::with_client_and_version(client, installed_version())
+    }
+
+    fn with_client_and_version(client: Arc<dyn UpdateHttpClient>, current_version: String) -> Self {
+        let mut inner = Inner::default();
+        inner.status = UpdateStatus::with_version(UpdatePhase::Idle, current_version);
         Self {
-            inner: Arc::new(Mutex::new(Inner::default())),
+            inner: Arc::new(Mutex::new(inner)),
             client,
             clock: Arc::new(now_millis),
         }
@@ -280,21 +306,22 @@ impl UpdateState {
                 rid: rid.clone(),
             }),
         };
+        let current_version = inner.status.current_version.clone();
         let Some(source) = source else {
             // No usable update source in the project metadata: nothing to ask,
             // so answer synchronously with the current version.
             inner.task = None;
             inner.pending = None;
             inner.status = UpdateStatus {
-                latest_version: Some(APP_VERSION.to_string()),
-                ..UpdateStatus::new(UpdatePhase::UpToDate)
+                latest_version: Some(current_version.clone()),
+                ..UpdateStatus::with_version(UpdatePhase::UpToDate, current_version)
             };
             inner.rate_meter.reset();
             return inner.status.clone();
         };
         inner.task = None;
         inner.pending = None;
-        inner.status = UpdateStatus::new(UpdatePhase::Checking);
+        inner.status = UpdateStatus::with_version(UpdatePhase::Checking, current_version.clone());
         inner.rate_meter.reset();
         inner.generation += 1;
         let generation = inner.generation;
@@ -306,9 +333,11 @@ impl UpdateState {
         let channel = prefs.channel;
         let handle = tokio::spawn(async move {
             let outcome = match &source {
-                CheckSource::MirrorChyan { rid } => check_mirror_chyan(&client, rid, channel).await,
+                CheckSource::MirrorChyan { rid } => {
+                    check_mirror_chyan(&client, rid, channel, &current_version).await
+                }
                 CheckSource::Github { repo, rid } => {
-                    check_github(&client, repo, rid.as_deref(), channel).await
+                    check_github(&client, repo, rid.as_deref(), channel, &current_version).await
                 }
             };
             state.finish_check(generation, outcome, task_cancelled.load(Ordering::Relaxed));
@@ -357,7 +386,7 @@ impl UpdateState {
                         saved_at_epoch_ms: (self.clock)(),
                         read: false,
                     };
-                    if let Err(error) = notes::save(dir, note, APP_VERSION) {
+                    if let Err(error) = notes::save(dir, note, &inner.status.current_version) {
                         log::warn!("could not archive release notes: {error}");
                     }
                 }
@@ -568,8 +597,10 @@ async fn check_mirror_chyan(
     client: &Arc<dyn UpdateHttpClient>,
     rid: &str,
     channel: UpdateChannel,
+    current_version: &str,
 ) -> Result<Option<CheckedUpdate>, UpdateError> {
-    let release = mirror_chyan::check(client.as_ref(), rid, channel.as_str(), APP_VERSION).await?;
+    let release =
+        mirror_chyan::check(client.as_ref(), rid, channel.as_str(), current_version).await?;
     let Ok(version) = semver::parse(&release.version) else {
         return Err(UpdateError::new(
             UpdateFailure::InvalidResponse,
@@ -579,7 +610,7 @@ async fn check_mirror_chyan(
             ),
         ));
     };
-    let current = semver::parse(APP_VERSION).ok();
+    let current = semver::parse(current_version).ok();
     let newer = current.as_ref().is_none_or(|current| version > *current);
     if !newer {
         return Ok(None);
@@ -598,9 +629,10 @@ async fn check_github(
     repo: &str,
     rid: Option<&str>,
     channel: UpdateChannel,
+    current_version: &str,
 ) -> Result<Option<CheckedUpdate>, UpdateError> {
-    if let Some((release, version)) = mirror_pinned(client, rid, channel).await {
-        let current = semver::parse(APP_VERSION).ok();
+    if let Some((release, version)) = mirror_pinned(client, rid, channel, current_version).await {
+        let current = semver::parse(current_version).ok();
         let newer = current.as_ref().is_none_or(|current| version > *current);
         if !newer {
             return Ok(None);
@@ -617,7 +649,7 @@ async fn check_github(
         }));
     }
     let release =
-        github::latest_release(client.as_ref(), repo, channel.as_str(), APP_VERSION).await?;
+        github::latest_release(client.as_ref(), repo, channel.as_str(), current_version).await?;
     let Some(release) = release else {
         return Ok(None);
     };
@@ -640,9 +672,10 @@ async fn mirror_pinned(
     client: &Arc<dyn UpdateHttpClient>,
     rid: Option<&str>,
     channel: UpdateChannel,
+    current_version: &str,
 ) -> Option<(mirror_chyan::MirrorRelease, semver::Version)> {
     let release =
-        mirror_chyan::precheck(client.as_ref(), rid?, channel.as_str(), APP_VERSION).await?;
+        mirror_chyan::precheck(client.as_ref(), rid?, channel.as_str(), current_version).await?;
     let version = semver::parse(&release.version).ok()?;
     Some((release, version))
 }
@@ -657,12 +690,16 @@ async fn run_download(
     generation: u64,
     dirs: &UpdateDirs,
 ) -> Result<DownloadOutcome, UpdateError> {
-    let version_label = state
-        .lock()
-        .status
-        .latest_version
-        .clone()
-        .unwrap_or_else(|| APP_VERSION.to_string());
+    let (version_label, current_version) = {
+        let inner = state.lock();
+        let current = inner.status.current_version.clone();
+        let label = inner
+            .status
+            .latest_version
+            .clone()
+            .unwrap_or_else(|| current.clone());
+        (label, current)
+    };
     let (url, digest) = match pending {
         PendingUpdate::MirrorChyan { rid } => {
             let request = CredentialRequest::begin(state.clone(), cdk);
@@ -670,7 +707,7 @@ async fn run_download(
                 client.as_ref(),
                 rid,
                 channel.as_str(),
-                APP_VERSION,
+                &current_version,
                 cdk,
             )
             .await;
@@ -1028,11 +1065,15 @@ pub async fn update_get_release_notes(
 ) -> Result<notes::ReleaseNotes, String> {
     let dirs = resolve_dirs(&app)?;
     let project = app_state.project().map_err(|error| error.to_string())?;
+    let (channel, current_version) = {
+        let inner = state.lock();
+        (inner.prefs.channel, inner.status.current_version.clone())
+    };
     Ok(notes::get(
         &dirs.prefs_dir,
         &project.name,
-        state.lock().prefs.channel,
-        APP_VERSION,
+        channel,
+        &current_version,
     ))
 }
 
@@ -1805,5 +1846,58 @@ mod tests {
         let saved = state.set_prefs(&dirs, github_prefs());
         assert_eq!(saved, UpdatePrefs::default());
         assert_eq!(state.lock().prefs, UpdatePrefs::default());
+    }
+
+    #[test]
+    fn installed_version_prefers_resource_tag_over_app_version() {
+        assert_eq!(installed_version_from("v1.5.0", "0.7.0"), "v1.5.0");
+        assert_eq!(installed_version_from("  v2.0.0  ", "0.7.0"), "v2.0.0");
+        assert_eq!(installed_version_from("", "0.7.0"), "0.7.0");
+        assert_eq!(installed_version_from("   ", "0.7.0"), "0.7.0");
+        assert_eq!(installed_version_from("abc1234", "0.7.0"), "abc1234");
+    }
+
+    #[tokio::test]
+    async fn compares_updates_against_resource_version_not_shell_version() {
+        let info = RepoInfo {
+            mirrorchyan_rid: Some("m9a".to_string()),
+            github: None,
+        };
+
+        // Equal resource version -> UpToDate (even though APP_VERSION is lower).
+        let equal_client =
+            Arc::new(StubClient::new().with_body("latest", 200, mirror_body("v1.5.0")));
+        let equal_state =
+            UpdateState::with_client_and_version(equal_client.clone(), "v1.5.0".to_string());
+        equal_state.begin_check(info.clone());
+        wait_for_phase(&equal_state, UpdatePhase::UpToDate).await;
+        assert_eq!(equal_state.lock().status.current_version, "v1.5.0");
+        assert_eq!(
+            equal_state.lock().status.latest_version.as_deref(),
+            Some("v1.5.0")
+        );
+        assert!(equal_client.requested_urls()[0].contains("current_version=v1.5.0"));
+
+        // Higher remote version -> Available.
+        let newer_client =
+            Arc::new(StubClient::new().with_body("latest", 200, mirror_body("v1.6.0")));
+        let newer_state = UpdateState::with_client_and_version(newer_client, "v1.5.0".to_string());
+        newer_state.begin_check(info.clone());
+        wait_for_phase(&newer_state, UpdatePhase::Available).await;
+        assert_eq!(
+            newer_state.lock().status.latest_version.as_deref(),
+            Some("v1.6.0")
+        );
+
+        // Lower remote version -> UpToDate.
+        let older_client =
+            Arc::new(StubClient::new().with_body("latest", 200, mirror_body("v1.4.0")));
+        let older_state = UpdateState::with_client_and_version(older_client, "v1.5.0".to_string());
+        older_state.begin_check(info);
+        wait_for_phase(&older_state, UpdatePhase::UpToDate).await;
+        assert_eq!(
+            older_state.lock().status.latest_version.as_deref(),
+            Some("v1.5.0")
+        );
     }
 }

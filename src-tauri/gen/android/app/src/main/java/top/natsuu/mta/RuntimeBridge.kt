@@ -671,7 +671,7 @@ object RuntimeBridge {
             ScheduleAlarmManager.sync(context)
         }.onFailure { error ->
             android.util.Log.e("MaaTauriAndroidControl", "Schedule alarm sync failed", error)
-        }.isSuccess
+        }.getOrDefault(false)
     }
 
     /**

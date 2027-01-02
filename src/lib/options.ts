@@ -309,8 +309,12 @@ export function optionValueSummary(
   }
   const fields = option.kind === "input" ? option.inputs : option.hotkeys;
   const values = effective.type === "inputs" ? effective.values : {};
-  return fields.map((field) => ({
-    label: field.label,
-    detail: values[field.name] ?? field.default ?? "",
-  }));
+  return fields.map((field) => {
+    const raw = values[field.name] ?? field.default ?? "";
+    const isPassword = "password" in field && field.password;
+    return {
+      label: field.label,
+      detail: isPassword ? (raw ? "••••••" : "") : raw,
+    };
+  });
 }

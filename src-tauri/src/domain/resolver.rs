@@ -65,10 +65,8 @@ pub fn resolve_run(
 
     let mut merger = PipelineMerger {
         project,
-        configuration,
         active_controller: &controller.name,
         active_resource: &resource.name,
-        active_tasks: &configured_tasks.tasks,
         output: Map::new(),
         active_options: Vec::new(),
     };
@@ -76,26 +74,26 @@ pub fn resolve_run(
     merger.merge_override(resource.raw.get("pipeline_override"));
     for name in &project.global_options {
         let value = configuration.global_option_values.get(name);
-        merger.merge_option(name, value)?;
+        merger.merge_option(
+            name,
+            value,
+            OptionScope::Map(Some(&configuration.global_option_values)),
+        )?;
     }
+    let resource_values = configuration.resource_option_values.get(&resource.name);
     for name in &resource.options {
-        let value = configuration
-            .resource_option_values
-            .get(&resource.name)
-            .and_then(|values| values.get(name));
-        merger.merge_option(name, value)?;
+        let value = resource_values.and_then(|values| values.get(name));
+        merger.merge_option(name, value, OptionScope::Map(resource_values))?;
     }
+    let controller_values = configuration.controller_option_values.get(&controller.name);
     for name in controller
         .raw
         .get("option")
         .and_then(|value| strings(Some(value)))
         .unwrap_or_default()
     {
-        let value = configuration
-            .controller_option_values
-            .get(&controller.name)
-            .and_then(|values| values.get(&name));
-        merger.merge_option(&name, value)?;
+        let value = controller_values.and_then(|values| values.get(&name));
+        merger.merge_option(&name, value, OptionScope::Map(controller_values))?;
     }
     let global_pipeline = Value::Object(merger.output.clone());
     let base_pipeline = global_pipeline.as_object().cloned().unwrap_or_default();
@@ -137,9 +135,10 @@ pub fn resolve_run(
             merger.active_options.clear();
             merger.merge_override(Some(&task.pipeline_override));
             if configured.is_some_and(|item| item.enabled) {
+                let task_values = configured.map(|item| &item.option_values);
                 for name in &task.options {
-                    let value = configured.and_then(|item| item.option_values.get(name));
-                    merger.merge_option(name, value)?;
+                    let value = task_values.and_then(|values| values.get(name));
+                    merger.merge_option(name, value, OptionScope::Map(task_values))?;
                 }
             }
             merge_pipeline_maps(&mut combined_pipeline, &merger.output);
@@ -190,12 +189,23 @@ pub(crate) fn task_unavailable_reason(
     None
 }
 
+#[derive(Clone, Copy)]
+enum OptionScope<'a> {
+    Map(Option<&'a BTreeMap<String, OptionValue>>),
+}
+
+impl<'a> OptionScope<'a> {
+    fn get(self, name: &str) -> Option<&'a OptionValue> {
+        match self {
+            OptionScope::Map(values) => values.and_then(|map| map.get(name)),
+        }
+    }
+}
+
 struct PipelineMerger<'a> {
     project: &'a Project,
-    configuration: &'a UserConfiguration,
     active_controller: &'a str,
     active_resource: &'a str,
-    active_tasks: &'a [ConfiguredTask],
     output: Map<String, Value>,
     active_options: Vec<String>,
 }
@@ -205,6 +215,7 @@ impl<'a> PipelineMerger<'a> {
         &mut self,
         name: &str,
         configured: Option<&OptionValue>,
+        scope: OptionScope<'_>,
     ) -> Result<(), ResolverError> {
         let definition = self
             .project
@@ -221,7 +232,7 @@ impl<'a> PipelineMerger<'a> {
             return Err(ResolverError::CyclicOption(name.to_string()));
         }
         self.active_options.push(name.to_string());
-        let result = self.merge_active_option(name, definition, configured);
+        let result = self.merge_active_option(name, definition, configured, scope);
         self.active_options.pop();
         result
     }
@@ -231,6 +242,7 @@ impl<'a> PipelineMerger<'a> {
         name: &str,
         definition: &OptionDefinition,
         configured: Option<&OptionValue>,
+        scope: OptionScope<'_>,
     ) -> Result<(), ResolverError> {
         match definition {
             OptionDefinition::Select {
@@ -267,7 +279,7 @@ impl<'a> PipelineMerger<'a> {
                         case: selected,
                     })?;
                 self.merge_override(Some(&case.pipeline_override));
-                self.merge_child_options(&case.options)
+                self.merge_child_options(&case.options, scope)
             }
             OptionDefinition::Checkbox {
                 cases,
@@ -324,7 +336,7 @@ impl<'a> PipelineMerger<'a> {
                         }
                     }
                 }
-                self.merge_child_options(&child_options)
+                self.merge_child_options(&child_options, scope)
             }
             OptionDefinition::Input {
                 inputs,
@@ -369,36 +381,16 @@ impl<'a> PipelineMerger<'a> {
         }
     }
 
-    fn merge_child_options(&mut self, names: &[String]) -> Result<(), ResolverError> {
+    fn merge_child_options(
+        &mut self,
+        names: &[String],
+        scope: OptionScope<'_>,
+    ) -> Result<(), ResolverError> {
         for name in names {
-            let value: Option<&OptionValue> = None;
-            let value = value.or_else(|| {
-                self.task_option_value(name)
-                    .or_else(|| self.configuration.global_option_values.get(name))
-                    .or_else(|| {
-                        self.configuration
-                            .resource_option_values
-                            .get(self.active_resource)
-                            .and_then(|values| values.get(name))
-                    })
-                    .or_else(|| {
-                        self.configuration
-                            .controller_option_values
-                            .get(self.active_controller)
-                            .and_then(|values| values.get(name))
-                    })
-            });
-            let value = value.cloned();
-            self.merge_option(name, value.as_ref())?;
+            let value = scope.get(name).cloned();
+            self.merge_option(name, value.as_ref(), scope)?;
         }
         Ok(())
-    }
-
-    fn task_option_value(&self, name: &str) -> Option<&OptionValue> {
-        self.active_tasks
-            .iter()
-            .filter(|task| task.enabled)
-            .find_map(|task| task.option_values.get(name))
     }
 
     fn input_values(
@@ -1208,5 +1200,131 @@ mod tests {
         )
         .expect_err("a time without zero padding should fail");
         assert!(error.to_string().contains("HH:mm"));
+    }
+
+    #[test]
+    fn resolves_child_options_per_task_instance() {
+        let mut project = fixture_project();
+        project.options.insert(
+            "child_level".to_string(),
+            OptionDefinition::Select {
+                name: "child_level".to_string(),
+                label: "Child Level".to_string(),
+                description: None,
+                icon: None,
+                default_case: Some("default".to_string()),
+                applicability: OptionApplicability {
+                    controllers: Vec::new(),
+                    resources: Vec::new(),
+                },
+                cases: vec![
+                    OptionCase {
+                        name: "default".to_string(),
+                        label: "Default".to_string(),
+                        description: None,
+                        icon: None,
+                        options: Vec::new(),
+                        pipeline_override: json!({ "Start": { "child": "default" } }),
+                    },
+                    OptionCase {
+                        name: "A".to_string(),
+                        label: "A".to_string(),
+                        description: None,
+                        icon: None,
+                        options: Vec::new(),
+                        pipeline_override: json!({ "Start": { "child": "A" } }),
+                    },
+                    OptionCase {
+                        name: "B".to_string(),
+                        label: "B".to_string(),
+                        description: None,
+                        icon: None,
+                        options: Vec::new(),
+                        pipeline_override: json!({ "Start": { "child": "B" } }),
+                    },
+                ],
+            },
+        );
+        project.options.insert(
+            "parent_mode".to_string(),
+            OptionDefinition::Select {
+                name: "parent_mode".to_string(),
+                label: "Parent Mode".to_string(),
+                description: None,
+                icon: None,
+                default_case: Some("on".to_string()),
+                applicability: OptionApplicability {
+                    controllers: Vec::new(),
+                    resources: Vec::new(),
+                },
+                cases: vec![OptionCase {
+                    name: "on".to_string(),
+                    label: "On".to_string(),
+                    description: None,
+                    icon: None,
+                    options: vec!["child_level".to_string()],
+                    pipeline_override: json!({}),
+                }],
+            },
+        );
+        project.tasks[0].options.push("parent_mode".to_string());
+
+        let mut config = configuration(&project, "normal", None, "Yes");
+        let base_task = config.run_configurations[0].tasks[0].clone();
+        let mut first = base_task.clone();
+        first.instance_id = "start-1".to_string();
+        first.option_values.insert(
+            "parent_mode".to_string(),
+            OptionValue::Single {
+                case: "on".to_string(),
+            },
+        );
+        first.option_values.insert(
+            "child_level".to_string(),
+            OptionValue::Single {
+                case: "A".to_string(),
+            },
+        );
+
+        let mut second = base_task.clone();
+        second.instance_id = "start-2".to_string();
+        second.option_values.insert(
+            "parent_mode".to_string(),
+            OptionValue::Single {
+                case: "on".to_string(),
+            },
+        );
+        second.option_values.insert(
+            "child_level".to_string(),
+            OptionValue::Single {
+                case: "B".to_string(),
+            },
+        );
+
+        let mut third = base_task;
+        third.instance_id = "start-3".to_string();
+        third.option_values.insert(
+            "parent_mode".to_string(),
+            OptionValue::Single {
+                case: "on".to_string(),
+            },
+        );
+        third.option_values.remove("child_level");
+
+        config.run_configurations[0].tasks = vec![first, second, third];
+        let resolved = resolve_run(&project, &config).expect("multi-instance plan should resolve");
+
+        assert_eq!(
+            resolved.tasks[0].pipeline_override["Start"]["child"],
+            json!("A")
+        );
+        assert_eq!(
+            resolved.tasks[1].pipeline_override["Start"]["child"],
+            json!("B")
+        );
+        assert_eq!(
+            resolved.tasks[2].pipeline_override["Start"]["child"],
+            json!("default")
+        );
     }
 }

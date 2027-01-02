@@ -1,7 +1,9 @@
 package top.natsuu.mta
 
 import java.time.Instant
+import java.time.ZoneOffset
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -112,6 +114,57 @@ class ScheduleAlarmManagerTest {
     fun requestCodesRemainPositiveAndStable() {
         assertEquals(ScheduleAlarmManager.requestCode("rule"), ScheduleAlarmManager.requestCode("rule"))
         assertTrue(ScheduleAlarmManager.requestCode("rule") > 0)
+    }
+
+    @Test
+    fun recomputesMissedFixedTimeRuleToNextOccurrence() {
+        val zone = ZoneOffset.UTC
+        val missedAt = Instant.parse("2026-01-02T09:00:00Z").toEpochMilli()
+        val bootAt = Instant.parse("2026-01-02T10:00:00Z").toEpochMilli()
+        val expectedNext = Instant.parse("2026-01-03T09:00:00Z").toEpochMilli()
+        val trigger = JSONObject()
+            .put("kind", "fixedTime")
+            .put("days", JSONArray().put(1).put(2).put(3).put(4).put(5).put(6).put(7))
+            .put("times", JSONArray().put("09:00"))
+        val json = JSONArray().put(
+            JSONObject()
+                .put("id", "daily-9am")
+                .put("enabled", true)
+                .put("autoStart", true)
+                .put("nextTriggerEpochMs", missedAt)
+                .put("trigger", trigger),
+        ).toString()
+
+        val parsed = ScheduleAlarmManager.allSchedulesFromJson(json)
+        val recomputed = ScheduleAlarmManager.recomputeExpiredSchedules(parsed, bootAt, zone)
+
+        assertEquals(expectedNext, recomputed.single().scheduledAtMs)
+    }
+
+    @Test
+    fun recomputesMissedIntervalRuleToNextAlignedOccurrence() {
+        val start = Instant.parse("2026-01-01T08:00:00Z").toEpochMilli()
+        val missedAt = Instant.parse("2026-01-01T14:00:00Z").toEpochMilli()
+        val bootAt = Instant.parse("2026-01-01T15:30:00Z").toEpochMilli()
+        val expectedNext = Instant.parse("2026-01-01T20:00:00Z").toEpochMilli()
+        val trigger = JSONObject()
+            .put("kind", "interval")
+            .put("startEpochMs", start)
+            .put("intervalDays", 0)
+            .put("intervalHours", 6)
+        val json = JSONArray().put(
+            JSONObject()
+                .put("id", "every-6h")
+                .put("enabled", true)
+                .put("autoStart", true)
+                .put("nextTriggerEpochMs", missedAt)
+                .put("trigger", trigger),
+        ).toString()
+
+        val parsed = ScheduleAlarmManager.allSchedulesFromJson(json)
+        val recomputed = ScheduleAlarmManager.recomputeExpiredSchedules(parsed, bootAt, ZoneOffset.UTC)
+
+        assertEquals(expectedNext, recomputed.single().scheduledAtMs)
     }
 
     @Test(expected = SecurityException::class)

@@ -18,6 +18,7 @@ import { useTranslation } from "../../lib/i18n";
 import {
   activeController,
   activeResource,
+  compatibleResources,
   defaultOptionValue,
   optionValueSummary,
   visibleOptions,
@@ -68,8 +69,9 @@ export function TaskEditor({
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
   );
-  const resource = activeResource(project, configuration);
   const controller = activeController(project);
+  const availableResources = compatibleResources(project, controller);
+  const resource = activeResource(project, configuration);
   const activeRun = configuration.runConfigurations.find(
     (run) => run.id === configuration.activeRunConfigurationId,
   );
@@ -92,11 +94,14 @@ export function TaskEditor({
         <p className="text-sm text-ink-muted">{t("taskConfigLocked")}</p>
       )}
       <ResourcePicker
-        resources={project.resources}
+        resources={availableResources}
         value={resource?.name}
         disabled={locked}
         onValueChange={(name) => emit({ kind: "selectResource", name })}
       />
+      {availableResources.length === 0 && project.resources.length > 0 && (
+        <p className="text-sm text-ink-muted">{t("noCompatibleResource")}</p>
+      )}
       {project.presets.length > 0 && onApplyPreset && (
         <section className="space-y-2">
           <h2 className="font-medium">{t("presets")}</h2>

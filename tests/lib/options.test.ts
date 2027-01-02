@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeResource,
+  compatibleResources,
   groupedVisibleOptions,
   optionValueSummary,
   selectedCaseNames,
@@ -9,7 +11,10 @@ import {
 import type {
   OptionDefinition,
   OptionValue,
+  Project,
+  ResourceDefinition,
   SettingSection,
+  UserConfiguration,
 } from "../../src/lib/types";
 
 const applicability = { controllers: [], resources: [] };
@@ -421,5 +426,59 @@ describe("optionValueSummary", () => {
       { label: "Attack", detail: "J" },
       { label: "Dodge", detail: "" },
     ]);
+  });
+});
+
+describe("compatibleResources and activeResource", () => {
+  const makeResource = (
+    name: string,
+    controllers: string[],
+  ): ResourceDefinition => ({
+    name,
+    label: name,
+    paths: [],
+    controllers,
+    options: [],
+  });
+
+  const makeProject = (resources: ResourceDefinition[]): Project =>
+    ({
+      controllers: [{ name: "Adb", label: "ADB", controllerType: "Adb" }],
+      resources,
+    }) as Project;
+
+  const makeConfig = (activeResourceName?: string): UserConfiguration =>
+    ({ activeResource: activeResourceName }) as UserConfiguration;
+
+  it("filters out resources restricted to other controllers", () => {
+    const project = makeProject([
+      makeResource("Windows", ["Win32"]),
+      makeResource("Android", ["Adb"]),
+      makeResource("Universal", []),
+    ]);
+
+    expect(compatibleResources(project).map((item) => item.name)).toEqual([
+      "Android",
+      "Universal",
+    ]);
+  });
+
+  it("falls back to the first compatible resource when saved selection is incompatible", () => {
+    const project = makeProject([
+      makeResource("Windows", ["Win32"]),
+      makeResource("Android", ["Adb"]),
+    ]);
+
+    expect(activeResource(project, makeConfig("Windows"))?.name).toBe(
+      "Android",
+    );
+    expect(activeResource(project, makeConfig())?.name).toBe("Android");
+  });
+
+  it("returns undefined when no resource supports the active controller", () => {
+    const project = makeProject([makeResource("Windows", ["Win32"])]);
+
+    expect(compatibleResources(project)).toEqual([]);
+    expect(activeResource(project, makeConfig("Windows"))).toBeUndefined();
   });
 });
